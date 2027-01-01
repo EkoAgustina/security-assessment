@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from oss_assess.security import redact_secrets
+from oss_assess.config import default_data_dir
+from oss_assess.security import get_safe_default_path, redact_secrets
 
 VERSION_NUMBER_RE = re.compile(r"\bv?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?)\b")
 
@@ -46,10 +49,25 @@ class CommandResult:
 
 
 def resolve_binary(binary_name: str, search_path: str | None = None) -> str | None:
-    """Cari lokasi absolut biner lokal di PATH."""
-    if not binary_name or "/" in binary_name or binary_name.startswith("-"):
+    """Cari lokasi absolut biner lokal dengan prioritas data_dir/bin > venv > PATH."""
+    if (
+        not binary_name
+        or binary_name.startswith("-")
+        or "/" in binary_name
+        or "\\" in binary_name
+        or ":" in binary_name
+        or (os.path.altsep and os.path.altsep in binary_name)
+    ):
         return None
-    return shutil.which(binary_name, path=search_path)
+    effective_path = search_path
+    if effective_path is None:
+        env_data_dir = os.environ.get("OSS_ASSESS_DATA_DIR", "").strip()
+        base_data_dir = Path(env_data_dir) if env_data_dir else default_data_dir()
+        app_bin_dir = str(base_data_dir.expanduser().resolve() / "bin")
+        venv_bin_dir = str(Path(sys.executable).parent)
+        system_path = os.environ.get("PATH") or get_safe_default_path()
+        effective_path = os.pathsep.join((app_bin_dir, venv_bin_dir, system_path))
+    return shutil.which(binary_name, path=effective_path)
 
 
 def _read_bounded_file(

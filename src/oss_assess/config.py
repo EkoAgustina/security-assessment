@@ -3,12 +3,28 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 8000
-DEFAULT_DATA_DIR = Path.home() / "Library" / "Application Support" / "oss-security-assessment"
+
+
+def default_data_dir() -> Path:
+    """Kembalikan direktori data default lintas OS (terpisah dari Desktop/Documents)."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "oss-security-assessment"
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+        return base / "oss-security-assessment"
+    xdg_data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(xdg_data_home) if xdg_data_home else (Path.home() / ".local" / "share")
+    return base / "oss-security-assessment"
+
+
+DEFAULT_DATA_DIR = default_data_dir()
 
 
 def _parse_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -43,6 +59,10 @@ class AppSettings:
         object.__setattr__(self, "data_dir", resolved)
 
     @property
+    def bin_dir(self) -> Path:
+        return self.data_dir / "bin"
+
+    @property
     def db_path(self) -> Path:
         return self.data_dir / "assessments.db"
 
@@ -60,14 +80,20 @@ class AppSettings:
 
     def ensure_dirs(self) -> None:
         """Pastikan seluruh subdirektori data aplikasi tersedia."""
-        for directory in (self.data_dir, self.clones_dir, self.cache_dir, self.osv_db_dir):
+        for directory in (
+            self.data_dir,
+            self.bin_dir,
+            self.clones_dir,
+            self.cache_dir,
+            self.osv_db_dir,
+        ):
             directory.mkdir(parents=True, exist_ok=True)
 
     @classmethod
     def from_env(cls) -> AppSettings:
         """Muat pengaturan dari environment variable."""
         env_data_dir = os.environ.get("OSS_ASSESS_DATA_DIR", "").strip()
-        data_dir = Path(env_data_dir) if env_data_dir else DEFAULT_DATA_DIR
+        data_dir = Path(env_data_dir) if env_data_dir else default_data_dir()
         raw_token = os.environ.get("GITHUB_TOKEN", "").strip()
         return cls(
             data_dir=data_dir,

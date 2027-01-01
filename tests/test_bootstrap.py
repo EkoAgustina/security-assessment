@@ -1,0 +1,527 @@
+"""Unit test lintas OS untuk bootstrap biner scanner dan scripts/setup.py (tanpa jaringan)."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import re
+import tarfile
+import urllib.request
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from oss_assess import bootstrap
+from oss_assess.config import AppSettings
+from oss_assess.subprocess_runner import CommandResult
+
+HEX_64_RE = re.compile(r"^[0-9a-f]{64}$")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_setup_module():
+    setup_path = REPO_ROOT / "scripts" / "setup.py"
+    spec = importlib.util.spec_from_file_location("oss_assess_setup_script", setup_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _make_tar_gz_bytes(entries: list[tuple[str, bytes | None, str]]) -> bytes:
+    """Bangun arsip .tar.gz sintetis. kind: 'file' | 'symlink' | 'hardlink'."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data, kind in entries:
+            info = tarfile.TarInfo(name=name)
+            if kind == "file":
+                payload = data or b""
+                info.type = tarfile.REGTYPE
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                tf.addfile(info)
+            elif kind == "hardlink":
+                info.type = tarfile.LNKTYPE
+                info.linkname = "other"
+                tf.addfile(info)
+    return buf.getvalue()
+
+
+def _make_zip_bytes(entries: list[tuple[str, bytes, int]]) -> bytes:
+    """Bangun arsip .zip sintetis dengan external_attr opsional (unix mode << 16)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w") as zf:
+        for name, data, unix_mode in entries:
+            info = zipfile.ZipInfo(filename=name)
+            if unix_mode:
+                info.external_attr = unix_mode << 16
+            zf.writestr(info, data)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("plat", "arch", "expected"),
+    [
+        ("darwin", "arm64", ("darwin", "arm64")),
+        ("darwin", "aarch64", ("darwin", "arm64")),
+        ("darwin", "x86_64", ("darwin", "amd64")),
+        ("linux", "AMD64", ("linux", "amd64")),
+        ("linux", "aarch64", ("linux", "arm64")),
+        ("win32", "AMD64", ("windows", "amd64")),
+        ("win32", "ARM64", ("windows", "arm64")),
+    ],
+)
+def test_detect_platform_normalization(plat: str, arch: str, expected: tuple[str, str]) -> None:
+    assert bootstrap.detect_platform(platform_name=plat, machine=arch) == expected
+
+
+@pytest.mark.parametrize(
+    ("plat", "arch"),
+    [
+        ("freebsd14", "amd64"),
+        ("darwin", "riscv64"),
+        ("linux", "i386"),
+        ("win32", "mips"),
+    ],
+)
+def test_detect_platform_rejects_unsupported(plat: str, arch: str) -> None:
+    with pytest.raises(bootstrap.BootstrapError):
+        bootstrap.detect_platform(platform_name=plat, machine=arch)
+
+
+def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
+    expected_platforms = {
+        ("darwin", "amd64"),
+        ("darwin", "arm64"),
+        ("linux", "amd64"),
+        ("linux", "arm64"),
+        ("windows", "amd64"),
+        ("windows", "arm64"),
+    }
+    assert set(bootstrap.RELEASE_CATALOG) == {"osv-scanner", "gitleaks", "actionlint", "scorecard"}
+    for tool_name, platform_map in bootstrap.RELEASE_CATALOG.items():
+        assert set(platform_map) == expected_platforms, f"Platform tidak lengkap untuk {tool_name}"
+        for asset in platform_map.values():
+            assert HEX_64_RE.fullmatch(asset.sha256), f"SHA-256 tidak valid: {asset.asset_name}"
+            assert asset.url.startswith("https://github.com/"), f"URL tidak valid: {asset.url}"
+            assert bootstrap.validate_download_url(asset.url) == asset.url
+
+
+@pytest.mark.parametrize(
+    "allowed_url",
+    [
+        "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_darwin_arm64",
+        "https://objects.githubusercontent.com/github-production-release-asset/12345",
+        "https://release-assets.githubusercontent.com/github-production-release-asset/67890",
+    ],
+)
+def test_redirect_and_url_validation_allows_github_hosts(allowed_url: str) -> None:
+    assert bootstrap.validate_download_url(allowed_url) == allowed_url
+    handler = bootstrap._SafeRedirectHandler()
+    req = urllib.request.Request("https://github.com/org/repo/releases/download/v1/tool")
+    redirected = handler.redirect_request(req, None, 302, "Found", {}, allowed_url)
+    assert redirected is not None
+    assert redirected.full_url == allowed_url
+
+
+@pytest.mark.parametrize(
+    "blocked_url",
+    [
+        "http://github.com/google/osv-scanner/releases/download/v2.8.1/file",
+        "http://objects.githubusercontent.com/asset",
+        "https://evil.example.com/asset",
+        "https://evilgithubusercontent.com/asset",
+        "https://github.com.evil.example/asset",
+        "https://user:pass@github.com/asset",
+        "file:///etc/passwd",
+    ],
+)
+def test_redirect_and_url_validation_blocks_unsafe_hosts(blocked_url: str) -> None:
+    with pytest.raises(bootstrap.BootstrapError):
+        bootstrap.validate_download_url(blocked_url)
+    handler = bootstrap._SafeRedirectHandler()
+    req = urllib.request.Request("https://github.com/org/repo/releases/download/v1/tool")
+    with pytest.raises(bootstrap.BootstrapError):
+        handler.redirect_request(req, None, 302, "Found", {}, blocked_url)
+
+
+def test_install_raw_targz_zip_idempotent_and_hash_mismatch(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+
+    # 1. Raw binary + idempotensi
+    raw_bytes = b"#!/bin/sh\necho osv\n"
+    raw_asset = bootstrap.ToolAsset(
+        tool="osv-scanner",
+        version="v2.8.1",
+        repo="google/osv-scanner",
+        asset_name="osv-scanner_darwin_arm64",
+        sha256=_sha256_bytes(raw_bytes),
+        archive_format="raw",
+        target_name="osv-scanner",
+    )
+    download_calls = 0
+
+    def fake_raw_download(_url: str, dest: Path) -> str:
+        nonlocal download_calls
+        download_calls += 1
+        dest.write_bytes(raw_bytes)
+        return _sha256_bytes(raw_bytes)
+
+    assert (
+        bootstrap.install_tool_asset(
+            raw_asset, bin_dir, os_name="darwin", downloader=fake_raw_download
+        )
+        == "installed"
+    )
+    assert (bin_dir / "osv-scanner").read_bytes() == raw_bytes
+    assert download_calls == 1
+
+    # Manifest tersimpan & run kedua di-skip
+    manifest_data = json.loads((bin_dir / bootstrap.MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    assert manifest_data["tools"]["osv-scanner"]["sha256"] == raw_asset.sha256
+    assert (
+        bootstrap.install_tool_asset(
+            raw_asset, bin_dir, os_name="darwin", downloader=fake_raw_download
+        )
+        == "skipped"
+    )
+    assert download_calls == 1
+
+    # 2. tar.gz extraction
+    gl_payload = b"ELF-gitleaks-binary"
+    tar_bytes = _make_tar_gz_bytes(
+        [
+            ("README.md", b"readme", "file"),
+            ("gitleaks", gl_payload, "file"),
+        ]
+    )
+    tar_asset = bootstrap.ToolAsset(
+        tool="gitleaks",
+        version="v8.30.1",
+        repo="gitleaks/gitleaks",
+        asset_name="gitleaks_8.30.1_darwin_arm64.tar.gz",
+        sha256=_sha256_bytes(tar_bytes),
+        archive_format="tar.gz",
+        target_name="gitleaks",
+    )
+
+    def fake_tar_download(_url: str, dest: Path) -> str:
+        dest.write_bytes(tar_bytes)
+        return _sha256_bytes(tar_bytes)
+
+    assert (
+        bootstrap.install_tool_asset(
+            tar_asset, bin_dir, os_name="darwin", downloader=fake_tar_download
+        )
+        == "installed"
+    )
+    assert (bin_dir / "gitleaks").read_bytes() == gl_payload
+
+    # 3. zip extraction (Windows)
+    al_payload = b"MZ-actionlint-exe"
+    zip_bytes = _make_zip_bytes(
+        [
+            ("LICENSE", b"MIT", 0o100644),
+            ("actionlint.exe", al_payload, 0o100755),
+        ]
+    )
+    zip_asset = bootstrap.ToolAsset(
+        tool="actionlint",
+        version="v1.7.12",
+        repo="rhysd/actionlint",
+        asset_name="actionlint_1.7.12_windows_amd64.zip",
+        sha256=_sha256_bytes(zip_bytes),
+        archive_format="zip",
+        target_name="actionlint.exe",
+    )
+
+    def fake_zip_download(_url: str, dest: Path) -> str:
+        dest.write_bytes(zip_bytes)
+        return _sha256_bytes(zip_bytes)
+
+    assert (
+        bootstrap.install_tool_asset(
+            zip_asset, bin_dir, os_name="windows", downloader=fake_zip_download
+        )
+        == "installed"
+    )
+    assert (bin_dir / "actionlint.exe").read_bytes() == al_payload
+
+    # 4. Hash mismatch -> gagal dan temp file bersih
+    bad_asset = bootstrap.ToolAsset(
+        tool="scorecard",
+        version="v5.7.0",
+        repo="ossf/scorecard",
+        asset_name="scorecard_5.7.0_darwin_arm64.tar.gz",
+        sha256="0" * 64,
+        archive_format="tar.gz",
+        target_name="scorecard",
+    )
+    with pytest.raises(bootstrap.BootstrapError, match="SHA-256 tidak cocok"):
+        bootstrap.install_tool_asset(
+            bad_asset, bin_dir, os_name="darwin", downloader=fake_tar_download
+        )
+    assert not (bin_dir / "scorecard").exists()
+    leftover_temps = [p for p in bin_dir.iterdir() if p.name.startswith(".scorecard.")]
+    assert leftover_temps == []
+
+
+def test_archive_extraction_rejects_path_traversal_and_symlinks(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+
+    # tar.gz berisi ../evil
+    evil_tar = _make_tar_gz_bytes(
+        [
+            ("../evil", b"boom", "file"),
+            ("gitleaks", b"ok", "file"),
+        ]
+    )
+    evil_tar_asset = bootstrap.ToolAsset(
+        tool="gitleaks",
+        version="v8.30.1",
+        repo="gitleaks/gitleaks",
+        asset_name="evil.tar.gz",
+        sha256=_sha256_bytes(evil_tar),
+        archive_format="tar.gz",
+        target_name="gitleaks",
+    )
+    with pytest.raises(bootstrap.BootstrapError, match="path traversal"):
+        bootstrap.install_tool_asset(
+            evil_tar_asset,
+            bin_dir,
+            os_name="linux",
+            downloader=lambda _u, d: (d.write_bytes(evil_tar), _sha256_bytes(evil_tar))[1],
+        )
+
+    # tar.gz berisi symlink
+    sym_tar = _make_tar_gz_bytes(
+        [
+            ("gitleaks", None, "symlink"),
+        ]
+    )
+    sym_tar_asset = bootstrap.ToolAsset(
+        tool="gitleaks",
+        version="v8.30.1",
+        repo="gitleaks/gitleaks",
+        asset_name="sym.tar.gz",
+        sha256=_sha256_bytes(sym_tar),
+        archive_format="tar.gz",
+        target_name="gitleaks",
+    )
+    with pytest.raises(bootstrap.BootstrapError, match="symlink"):
+        bootstrap.install_tool_asset(
+            sym_tar_asset,
+            bin_dir,
+            os_name="linux",
+            downloader=lambda _u, d: (d.write_bytes(sym_tar), _sha256_bytes(sym_tar))[1],
+        )
+
+    # zip berisi ../evil
+    evil_zip = _make_zip_bytes([("../evil.exe", b"boom", 0o100755)])
+    evil_zip_asset = bootstrap.ToolAsset(
+        tool="actionlint",
+        version="v1.7.12",
+        repo="rhysd/actionlint",
+        asset_name="evil.zip",
+        sha256=_sha256_bytes(evil_zip),
+        archive_format="zip",
+        target_name="actionlint.exe",
+    )
+    with pytest.raises(bootstrap.BootstrapError, match="path traversal"):
+        bootstrap.install_tool_asset(
+            evil_zip_asset,
+            bin_dir,
+            os_name="windows",
+            downloader=lambda _u, d: (d.write_bytes(evil_zip), _sha256_bytes(evil_zip))[1],
+        )
+
+    # zip berisi symlink (0o120777)
+    sym_zip = _make_zip_bytes([("actionlint.exe", b"/etc/passwd", 0o120777)])
+    sym_zip_asset = bootstrap.ToolAsset(
+        tool="actionlint",
+        version="v1.7.12",
+        repo="rhysd/actionlint",
+        asset_name="sym.zip",
+        sha256=_sha256_bytes(sym_zip),
+        archive_format="zip",
+        target_name="actionlint.exe",
+    )
+    with pytest.raises(bootstrap.BootstrapError, match="symlink"):
+        bootstrap.install_tool_asset(
+            sym_zip_asset,
+            bin_dir,
+            os_name="windows",
+            downloader=lambda _u, d: (d.write_bytes(sym_zip), _sha256_bytes(sym_zip))[1],
+        )
+
+
+def test_bootstrap_dry_run_creates_no_files_and_calls_no_network(tmp_path: Path) -> None:
+    data_dir = tmp_path / "fresh-data"
+    settings = AppSettings(data_dir=data_dir, start_worker=False)
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("Tidak boleh memanggil jaringan/downloader saat --dry-run")
+
+    result = bootstrap.run_bootstrap(
+        settings=settings,
+        dry_run=True,
+        platform_name="darwin",
+        machine="arm64",
+        downloader=fail_if_called,
+        osv_db_downloader=fail_if_called,
+    )
+    assert not data_dir.exists()
+    assert set(result["tools"]) == {"osv-scanner", "gitleaks", "actionlint"}
+
+
+def test_bootstrap_installs_osv_scanner_before_seeding_osv_db(
+    monkeypatch, tmp_path: Path
+) -> None:
+    settings = AppSettings(data_dir=tmp_path / "data", start_worker=False)
+    events: list[str] = []
+
+    raw_osv = b"osv-bin"
+    tar_gl = _make_tar_gz_bytes([("gitleaks", b"gl-bin", "file")])
+    tar_al = _make_tar_gz_bytes([("actionlint", b"al-bin", "file")])
+
+    fake_assets = [
+        bootstrap.ToolAsset(
+            tool="osv-scanner",
+            version="v2.8.1",
+            repo="google/osv-scanner",
+            asset_name="osv-scanner_darwin_arm64",
+            sha256=_sha256_bytes(raw_osv),
+            archive_format="raw",
+            target_name="osv-scanner",
+        ),
+        bootstrap.ToolAsset(
+            tool="gitleaks",
+            version="v8.30.1",
+            repo="gitleaks/gitleaks",
+            asset_name="gitleaks_8.30.1_darwin_arm64.tar.gz",
+            sha256=_sha256_bytes(tar_gl),
+            archive_format="tar.gz",
+            target_name="gitleaks",
+        ),
+        bootstrap.ToolAsset(
+            tool="actionlint",
+            version="v1.7.12",
+            repo="rhysd/actionlint",
+            asset_name="actionlint_1.7.12_darwin_arm64.tar.gz",
+            sha256=_sha256_bytes(tar_al),
+            archive_format="tar.gz",
+            target_name="actionlint",
+        ),
+    ]
+    payload_by_url = {
+        fake_assets[0].url: raw_osv,
+        fake_assets[1].url: tar_gl,
+        fake_assets[2].url: tar_al,
+    }
+    monkeypatch.setattr(bootstrap, "select_assets", lambda *_a, **_kw: fake_assets)
+
+    def fake_download(url: str, dest: Path) -> str:
+        tool = next(a.tool for a in fake_assets if a.url == url)
+        events.append(f"install:{tool}")
+        data = payload_by_url[url]
+        dest.write_bytes(data)
+        return _sha256_bytes(data)
+
+    def fake_osv_seed(seed_settings: AppSettings, *, ecosystems=(), target_dir=None):
+        assert (seed_settings.bin_dir / "osv-scanner").is_file()
+        events.append(f"seed:{','.join(ecosystems)}")
+        return CommandResult(
+            args=("osv-scanner",), returncode=0, stdout="", stderr="", duration_ms=1
+        )
+
+    res = bootstrap.run_bootstrap(
+        settings=settings,
+        platform_name="darwin",
+        machine="arm64",
+        downloader=fake_download,
+        osv_db_downloader=fake_osv_seed,
+    )
+    assert events == [
+        "install:osv-scanner",
+        "install:gitleaks",
+        "install:actionlint",
+        "seed:npm,crates.io",
+    ]
+    assert res["osv_db"] == "seeded (npm, crates.io)"
+
+
+def test_scripts_setup_uses_shell_false_and_ordered_commands(tmp_path: Path) -> None:
+    setup_mod = _load_setup_module()
+    (tmp_path / "requirements.lock.txt").write_text("zizmor==1.34.0\n", encoding="utf-8")
+
+    recorded: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake_run(cmd, **kwargs):
+        assert kwargs.get("shell") is False
+        recorded.append((list(cmd), dict(kwargs)))
+        return SimpleNamespace(returncode=0)
+
+    rc = setup_mod.run_setup(
+        ["--with-scorecard", "--skip-osv-db"],
+        repo_root=tmp_path,
+        platform_name="darwin",
+        version_info=(3, 11, 9),
+        runner=fake_run,
+    )
+    assert rc == 0
+    assert len(recorded) == 4
+    assert recorded[0][0][1:3] == ["-m", "venv"]
+    assert recorded[1][0][1:5] == [
+        "-m",
+        "pip",
+        "install",
+        "-r",
+    ]
+    assert recorded[2][0][1:5] == ["-m", "pip", "install", "--no-deps"]
+    assert recorded[3][0][1:] == [
+        "-m",
+        "oss_assess.bootstrap",
+        "--with-scorecard",
+        "--skip-osv-db",
+    ]
+    assert recorded[1][0][0].endswith(".venv/bin/python")
+
+    # Cek padanan Windows memakai .venv\Scripts\python.exe
+    win_recorded: list[list[str]] = []
+
+    def fake_win_run(cmd, **kwargs):
+        assert kwargs.get("shell") is False
+        win_recorded.append(list(cmd))
+        return SimpleNamespace(returncode=0)
+
+    rc_win = setup_mod.run_setup(
+        ["--dry-run"],
+        repo_root=tmp_path,
+        platform_name="win32",
+        version_info=(3, 12, 0),
+        runner=fake_win_run,
+    )
+    assert rc_win == 0
+    assert Path(win_recorded[1][0]).parts[-3:] == (".venv", "Scripts", "python.exe")
+    assert win_recorded[3][-1] == "--dry-run"
+
+    # Cek Python < 3.11 ditolak sebelum menjalankan subprocess
+    rc_old = setup_mod.run_setup(
+        [],
+        repo_root=tmp_path,
+        platform_name="linux",
+        version_info=(3, 10, 12),
+        runner=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("tidak boleh dipanggil")),
+    )
+    assert rc_old == 1

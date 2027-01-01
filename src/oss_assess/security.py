@@ -6,13 +6,27 @@ import hmac
 import os
 import re
 import secrets
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from oss_assess.models import ParsedRepo
 
-SAFE_DEFAULT_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+def get_safe_default_path() -> str:
+    """Kembalikan PATH default minimal yang aman untuk OS saat ini."""
+    if sys.platform == "win32":
+        raw_root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or ""
+        system_root = raw_root.strip() or r"C:\Windows"
+        system32 = system_root.rstrip("\\/") + r"\System32"
+        return os.pathsep.join((system32, system_root))
+    if sys.platform == "darwin":
+        return "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    return "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+SAFE_DEFAULT_PATH = get_safe_default_path()
 ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 GITHUB_PATH_RE = re.compile(
     r"^/([A-Za-z0-9](?:[A-Za-z0-9._-]{0,38}))/([A-Za-z0-9._-]{1,100})(?:\.git)?/?$"
@@ -146,7 +160,7 @@ def sanitize_env(
     """Bangun environment minimal berbasis allowlist tanpa kredensial host."""
     source = os.environ if base_env is None else base_env
     resolved_cache = str(cache_dir.resolve())
-    path_value = source.get("PATH") or SAFE_DEFAULT_PATH
+    path_value = source.get("PATH") or get_safe_default_path()
 
     clean_env: dict[str, str] = {
         "PATH": path_value,
@@ -156,6 +170,15 @@ def sanitize_env(
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
     }
+
+    if sys.platform == "win32":
+        source_upper = {key.upper(): value for key, value in source.items()}
+        for win_key in ("SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR"):
+            win_val = source_upper.get(win_key)
+            if win_val:
+                clean_env[win_key] = win_val
+        for profile_key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+            clean_env[profile_key] = resolved_cache
 
     if is_git_command:
         clean_env["GIT_TERMINAL_PROMPT"] = "0"

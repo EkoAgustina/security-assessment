@@ -180,3 +180,126 @@ def test_ensure_within_base_blocks_path_traversal(tmp_path: Path) -> None:
 
     valid = ensure_within_base(base / "job-1", base)
     assert valid == (base / "job-1").resolve()
+
+
+def test_default_data_dir_cross_platform_and_bin_dir(monkeypatch, tmp_path: Path) -> None:
+    from oss_assess import config
+
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    # macOS (darwin)
+    monkeypatch.setattr(config.sys, "platform", "darwin")
+    assert config.default_data_dir() == (
+        fake_home / "Library" / "Application Support" / "oss-security-assessment"
+    )
+
+    # Windows (win32) dengan & tanpa LOCALAPPDATA
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "win-local"))
+    assert config.default_data_dir() == tmp_path / "win-local" / "oss-security-assessment"
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    assert config.default_data_dir() == (
+        fake_home / "AppData" / "Local" / "oss-security-assessment"
+    )
+
+    # Linux / POSIX dengan & tanpa XDG_DATA_HOME
+    monkeypatch.setattr(config.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    assert config.default_data_dir() == tmp_path / "xdg-data" / "oss-security-assessment"
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    assert config.default_data_dir() == (
+        fake_home / ".local" / "share" / "oss-security-assessment"
+    )
+
+    # AppSettings.bin_dir ikut dibuat oleh ensure_dirs()
+    settings = config.AppSettings(data_dir=tmp_path / "app-data", start_worker=False)
+    assert settings.bin_dir == (tmp_path / "app-data").resolve() / "bin"
+    settings.ensure_dirs()
+    assert settings.bin_dir.is_dir()
+
+
+def test_sanitize_env_windows_isolation_and_safe_default_path(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import os
+
+    from oss_assess import security
+
+    monkeypatch.setattr(security.sys, "platform", "win32")
+    monkeypatch.delenv("SystemRoot", raising=False)
+    monkeypatch.delenv("SYSTEMROOT", raising=False)
+    assert security.get_safe_default_path() == os.pathsep.join(
+        (r"C:\Windows\System32", r"C:\Windows")
+    )
+
+    monkeypatch.setenv("SystemRoot", r"D:\WinOS")
+    assert security.get_safe_default_path() == os.pathsep.join(
+        (r"D:\WinOS\System32", r"D:\WinOS")
+    )
+
+    fake_win_env = {
+        "SystemRoot": r"D:\WinOS",
+        "COMSPEC": r"D:\WinOS\System32\cmd.exe",
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+        "WINDIR": r"D:\WinOS",
+        "GITHUB_TOKEN": "ghp_SHOULD_BE_REMOVED_123456789",
+        "AWS_SECRET_ACCESS_KEY": "aws-secret",
+        "OPENAI_API_KEY": "sk-secret",
+    }
+    cache_dir = tmp_path / "win-cache"
+    clean = sanitize_env(cache_dir=cache_dir, base_env=fake_win_env)
+    resolved_cache = str(cache_dir.resolve())
+
+    assert clean["PATH"] == os.pathsep.join((r"D:\WinOS\System32", r"D:\WinOS"))
+    assert clean["SYSTEMROOT"] == r"D:\WinOS"
+    assert clean["COMSPEC"] == r"D:\WinOS\System32\cmd.exe"
+    assert clean["PATHEXT"] == ".COM;.EXE;.BAT;.CMD"
+    assert clean["WINDIR"] == r"D:\WinOS"
+    for profile_key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        assert clean[profile_key] == resolved_cache
+    for secret_key in ("GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY"):
+        assert secret_key not in clean
+
+
+def test_resolve_binary_priority_and_strict_validation(monkeypatch, tmp_path: Path) -> None:
+    import stat
+
+    from oss_assess import subprocess_runner
+
+    for bad_name in ("", "-v", "--version", "dir/tool", r"dir\tool", "C:tool", r"C:\tool"):
+        assert subprocess_runner.resolve_binary(bad_name) is None
+
+    def _make_exec(directory: Path, name: str) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / name
+        target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        target.chmod(target.stat().st_mode | stat.S_IXUSR)
+        return target
+
+    data_dir = tmp_path / "app-data"
+    venv_dir = tmp_path / "fake-venv" / "bin"
+    sys_dir = tmp_path / "fake-sys" / "bin"
+
+    bin_in_data = _make_exec(data_dir / "bin", "demo-scanner")
+    bin_in_venv = _make_exec(venv_dir, "demo-scanner")
+    bin_in_sys = _make_exec(sys_dir, "demo-scanner")
+    fake_python = _make_exec(venv_dir, "python")
+
+    monkeypatch.setenv("OSS_ASSESS_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("PATH", str(sys_dir))
+    monkeypatch.setattr(subprocess_runner.sys, "executable", str(fake_python))
+
+    # 1. Prioritas tertinggi: data_dir/bin
+    found_data = subprocess_runner.resolve_binary("demo-scanner")
+    assert found_data is not None and Path(found_data).resolve() == bin_in_data.resolve()
+
+    # 2. Berikutnya: Path(sys.executable).parent (.venv/bin atau .venv\Scripts)
+    bin_in_data.unlink()
+    found_venv = subprocess_runner.resolve_binary("demo-scanner")
+    assert found_venv is not None and Path(found_venv).resolve() == bin_in_venv.resolve()
+
+    # 3. Terakhir: PATH sistem
+    bin_in_venv.unlink()
+    found_sys = subprocess_runner.resolve_binary("demo-scanner")
+    assert found_sys is not None and Path(found_sys).resolve() == bin_in_sys.resolve()
