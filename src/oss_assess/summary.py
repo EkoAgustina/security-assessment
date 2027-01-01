@@ -206,9 +206,15 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
     ci_findings = [f for f in findings if f.get("scanner") in {"zizmor", "actionlint"}]
     iac_findings = [f for f in findings if f.get("scanner") == "trivy"]
     sast_findings = [f for f in findings if f.get("scanner") == "opengrep"]
-    behavior_findings = [f for f in findings if f.get("scanner") == "malcontent"]
+    behavior_findings = [
+        f for f in findings if f.get("scanner") in {"malcontent", "malcontent-diff", "guarddog"}
+    ]
+    diff_findings = [f for f in findings if f.get("scanner") == "malcontent-diff"]
+    guarddog_findings = [f for f in findings if f.get("scanner") == "guarddog"]
     scorecard_findings = [f for f in findings if f.get("scanner") == "scorecard"]
+    provenance_findings = [f for f in findings if f.get("scanner") == "provenance"]
     scorecard_run = next((r for r in runs if r.get("scanner_name") == "scorecard"), None)
+    provenance_run = next((r for r in runs if r.get("scanner_name") == "provenance"), None)
     syft_run = next((r for r in runs if r.get("scanner_name") == "syft"), None)
     profile = assessment.get("repo_profile") or {}
     sbom_summary = profile.get("sbom_summary") or (
@@ -517,7 +523,12 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
 
     if behavior_findings:
         beh_counter: Counter[str] = Counter(
-            str((f.get("metadata") or {}).get("rule_id") or "capability")
+            str(
+                (f.get("metadata") or {}).get("rule_id")
+                or (f.get("metadata") or {}).get("change_type")
+                or f.get("scanner")
+                or "capability"
+            )
             for f in behavior_findings
         )
         top_beh = _format_counted_list(beh_counter.most_common(3))
@@ -526,80 +537,112 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
             for f in behavior_findings
             if str(f.get("severity") or "").upper() in {"CRITICAL", "HIGH"}
         )
+        extra_sources: list[str] = []
+        if diff_findings:
+            extra_sources.append(f"{len(diff_findings)} behavioral capability diff(s) vs base ref")
+        if guarddog_findings:
+            extra_sources.append(f"{len(guarddog_findings)} GuardDog supply-chain heuristic(s)")
+        source_detail = f" Including {', '.join(extra_sources)}." if extra_sources else ""
         key_findings.append(
             {
                 "domain": "Behavioral & Capability Signals",
                 "severity_badge": _highest_severity(behavior_findings),
                 "what_found": (
-                    f"{len(behavior_findings)} file capability/behavior signal(s) detected by "
-                    f"Malcontent (top signals: {top_beh}). Capability signals highlight what files "
-                    "can do and are not automatic proof of malware."
+                    f"{len(behavior_findings)} behavioral/supply-chain signal(s) detected "
+                    f"(top signals: {top_beh}).{source_detail} Capability and heuristic signals "
+                    "highlight what files can do and are not automatic proof of malware."
                 ),
                 "significance": (
                     f"Severity breakdown: {_severity_distribution(behavior_findings)} "
-                    f"({high_beh} Critical/High capability indicator(s))."
+                    f"({high_beh} Critical/High indicator(s)). Newly added capabilities between "
+                    "releases and supply-chain heuristics receive higher confidence weighting."
                 ),
                 "potential_impact": (
-                    "Unexpected covert execution, persistence, or network exfiltration "
-                    "capabilities could compromise the host machine if triggered unexpectedly."
+                    "Unexpected covert execution, newly introduced persistence, or network "
+                    "exfiltration capabilities could compromise the host machine if triggered."
                 ),
                 "why_it_matters": (
-                    "Auditing whether flagged capabilities align with the project's documented "
-                    "purpose helps catch trojanized binaries or hidden scripts before execution."
+                    "Auditing whether flagged capabilities and release-over-release diffs align "
+                    "with the project's documented purpose helps catch trojanized updates early."
                 ),
             }
         )
 
-    if scorecard_run is not None:
-        sc_status = str(scorecard_run.get("status") or "").upper()
-        sc_details = scorecard_run.get("details") or {}
-        overall = sc_details.get("overall_score")
-        if sc_status in {"PASS", "FINDINGS"} and overall is not None:
-            sc_badge = _highest_severity(scorecard_findings) if scorecard_findings else "PASS"
-            key_findings.append(
-                {
-                    "domain": "Project Maintenance Hygiene",
-                    "severity_badge": sc_badge,
-                    "what_found": (
-                        f"OpenSSF Scorecard rated this repository {overall}/10 across "
-                        f"{len(sc_details.get('checks') or [])} supply-chain posture checks."
-                    ),
-                    "significance": (
-                        f"{len(scorecard_findings)} check(s) scored below 10/10 "
+    posture_findings = [*scorecard_findings, *provenance_findings]
+    if scorecard_run is not None or provenance_run is not None:
+        what_parts: list[str] = []
+        sig_parts: list[str] = []
+        posture_badge = "PASS"
+
+        if scorecard_run is not None:
+            sc_status = str(scorecard_run.get("status") or "").upper()
+            sc_details = scorecard_run.get("details") or {}
+            overall = sc_details.get("overall_score")
+            if sc_status in {"PASS", "FINDINGS"} and overall is not None:
+                what_parts.append(
+                    f"OpenSSF Scorecard rated this repository {overall}/10 across "
+                    f"{len(sc_details.get('checks') or [])} supply-chain posture checks."
+                )
+                if scorecard_findings:
+                    sig_parts.append(
+                        f"{len(scorecard_findings)} Scorecard check(s) scored below 10/10 "
                         f"({_severity_distribution(scorecard_findings)})."
-                        if scorecard_findings
-                        else "All evaluated Scorecard posture checks achieved full marks."
-                    ),
-                    "potential_impact": (
-                        "Weak repository governance (such as missing branch protection, code "
-                        "review, or pinned dependencies) increases the risk of unauthorized "
-                        "commits or unreviewed supply-chain changes."
-                    ),
-                    "why_it_matters": (
-                        "Maintenance hygiene indicates how resilient the upstream project is "
-                        "against account takeover and silent regressions."
-                    ),
-                }
-            )
-        elif sc_status in {"SKIPPED", "ERROR", "TIMEOUT", "NOT_SELECTED"}:
+                    )
+                else:
+                    sig_parts.append("All evaluated Scorecard posture checks achieved full marks.")
+            elif sc_status in {"SKIPPED", "ERROR", "TIMEOUT", "NOT_SELECTED"}:
+                what_parts.append(
+                    f"OpenSSF Scorecard did not produce a rating (status: {sc_status})."
+                )
+                sig_parts.append("Upstream Scorecard governance checks were not evaluated.")
+                posture_badge = "SKIPPED"
+
+        if provenance_run is not None:
+            pv_status = str(provenance_run.get("status") or "").upper()
+            pv_details = provenance_run.get("details") or {}
+            artifact_name = str(pv_details.get("artifact_name") or "latest release artifact")
+            if pv_status == "PASS":
+                verified_via = ", ".join(pv_details.get("verified_by") or ["attestation"])
+                what_parts.append(
+                    f"Release artifact '{artifact_name}' passed provenance verification "
+                    f"({verified_via})."
+                )
+                sig_parts.append("Cryptographic release provenance was verified.")
+            elif provenance_findings:
+                what_parts.append(
+                    f"Release artifact '{artifact_name}' lacks a verified GitHub Artifact "
+                    "Attestation or Cosign signature (supply-chain warning, not proof of malware)."
+                )
+                sig_parts.append(
+                    "Missing provenance is recorded as a LOW supply-chain hygiene signal."
+                )
+            elif pv_status in {"SKIPPED", "ERROR", "TIMEOUT", "NOT_SELECTED"}:
+                what_parts.append(
+                    f"Release provenance verification did not complete (status: {pv_status})."
+                )
+                sig_parts.append("Release artifact signatures/attestations were not verified.")
+                if not what_parts or posture_badge == "PASS":
+                    posture_badge = "SKIPPED"
+
+        if posture_findings:
+            posture_badge = _highest_severity(posture_findings)
+
+        if what_parts:
             key_findings.append(
                 {
-                    "domain": "Project Maintenance Hygiene",
-                    "severity_badge": "SKIPPED",
-                    "what_found": (
-                        f"OpenSSF Scorecard did not produce a rating (status: {sc_status})."
-                    ),
-                    "significance": (
-                        "Upstream governance posture (branch protection, signed releases, review "
-                        "practices) was not verified automatically."
-                    ),
+                    "domain": "Project Maintenance & Provenance",
+                    "severity_badge": posture_badge,
+                    "what_found": " ".join(what_parts),
+                    "significance": " ".join(sig_parts)
+                    or "Supply-chain governance and provenance posture reviewed.",
                     "potential_impact": (
-                        "Unverified repository governance can mask weak release controls or "
-                        "unmaintained upstream dependencies."
+                        "Weak repository governance or unsigned release artifacts make it harder "
+                        "to verify that published binaries match reviewed source code, increasing "
+                        "tampering risk (though missing signatures alone do not prove malware)."
                     ),
                     "why_it_matters": (
-                        "Checking commit activity, maintainers, and release practices manually "
-                        "fills this gap when Scorecard is unavailable or unselected."
+                        "Combining maintenance hygiene with cryptographic release provenance helps "
+                        "validate upstream trust before consuming releases or dependencies."
                     ),
                 }
             )

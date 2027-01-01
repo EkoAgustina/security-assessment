@@ -8,9 +8,12 @@ from oss_assess.scanners.actionlint import ActionlintAdapter
 from oss_assess.scanners.base import ScannerAdapter
 from oss_assess.scanners.gitleaks import GitleaksAdapter
 from oss_assess.scanners.grype import GrypeAdapter
+from oss_assess.scanners.guarddog import GuardDogAdapter
 from oss_assess.scanners.malcontent import MalcontentAdapter
+from oss_assess.scanners.malcontent_diff import MalcontentDiffAdapter
 from oss_assess.scanners.opengrep import OpengrepAdapter
 from oss_assess.scanners.osv_scanner import OsvScannerAdapter
+from oss_assess.scanners.provenance import ProvenanceAdapter
 from oss_assess.scanners.scorecard import ScorecardAdapter
 from oss_assess.scanners.syft import SyftAdapter
 from oss_assess.scanners.trivy import TrivyAdapter
@@ -19,9 +22,10 @@ from oss_assess.subprocess_runner import SafeSubprocessRunner
 
 
 def build_stage1_scanners() -> list[ScannerAdapter]:
-    """Return ordered list of registered scanner adapters (syft always before grype)."""
+    """Return ordered list of all 13 registered scanner adapters (syft always before grype)."""
     return [
         ScorecardAdapter(),
+        ProvenanceAdapter(),
         OsvScannerAdapter(),
         SyftAdapter(),
         GrypeAdapter(),
@@ -31,6 +35,8 @@ def build_stage1_scanners() -> list[ScannerAdapter]:
         TrivyAdapter(),
         OpengrepAdapter(),
         MalcontentAdapter(),
+        MalcontentDiffAdapter(),
+        GuardDogAdapter(),
     ]
 
 

@@ -58,7 +58,13 @@ def execute_assessment_pipeline(
     )
     settings.ensure_dirs()
     clone_dir = settings.clones_dir / assessment_id
+    base_clone_dir = settings.clones_dir / f"{assessment_id}_base"
     extra_secrets = (settings.github_token,) if settings.github_token else ()
+    needs_base_clone = bool(repo.base_ref) and any(
+        adapter.name == "malcontent-diff"
+        and (selected_set is None or adapter.name in selected_set)
+        for adapter in active_scanners
+    )
 
     store.update_status(
         assessment_id,
@@ -67,8 +73,19 @@ def execute_assessment_pipeline(
         started_at=utc_now_iso(),
     )
 
+    base_cloned_path: Path | None = None
     try:
         cloned_path = cloner(repo, clone_dir, settings=settings, runner=active_runner)
+        if needs_base_clone and repo.base_ref:
+            store.update_status(
+                assessment_id,
+                status=JobStatus.RUNNING,
+                stage=f"Fetch phase: cloning base ref {repo.base_ref}",
+            )
+            base_repo = repo.model_copy(update={"ref": repo.base_ref})
+            base_cloned_path = cloner(
+                base_repo, base_clone_dir, settings=settings, runner=active_runner
+            )
         store.update_status(
             assessment_id,
             status=JobStatus.RUNNING,
@@ -114,9 +131,15 @@ def execute_assessment_pipeline(
                 status=JobStatus.RUNNING,
                 stage=f"Offline scan phase: running {adapter.name}",
             )
-            run_result = _run_single_scanner(
-                adapter, cloned_path, repo, profile, active_runner, settings
-            )
+            if adapter.name == "malcontent-diff" and hasattr(adapter, "base_repo_dir"):
+                adapter.base_repo_dir = base_cloned_path
+            try:
+                run_result = _run_single_scanner(
+                    adapter, cloned_path, repo, profile, active_runner, settings
+                )
+            finally:
+                if adapter.name == "malcontent-diff" and hasattr(adapter, "base_repo_dir"):
+                    adapter.base_repo_dir = None
             if (
                 adapter.name == "syft"
                 and run_result.status in {ScannerStatus.PASS, ScannerStatus.FINDINGS}
@@ -162,6 +185,7 @@ def execute_assessment_pipeline(
         )
     finally:
         cleanup_clone_dir(clone_dir, settings.clones_dir)
+        cleanup_clone_dir(base_clone_dir, settings.clones_dir)
 
 
 def _not_selected_result(adapter: ScannerAdapter) -> ScannerRunResult:

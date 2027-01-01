@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS assessments (
     owner TEXT NOT NULL,
     repo_name TEXT NOT NULL,
     ref TEXT,
+    base_ref TEXT,
     status TEXT NOT NULL,
     stage TEXT NOT NULL DEFAULT 'QUEUED',
     risk_score INTEGER NOT NULL DEFAULT 0,
@@ -128,6 +129,7 @@ class AssessmentStore:
                 conn,
                 "assessments",
                 {
+                    "base_ref": "TEXT",
                     "verdict_label": "TEXT NOT NULL DEFAULT ''",
                     "is_partial_score": "INTEGER NOT NULL DEFAULT 0",
                     "score_breakdown_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -168,9 +170,9 @@ class AssessmentStore:
             conn.execute(
                 """
                 INSERT INTO assessments (
-                    id, repo_url, display_url, owner, repo_name, ref,
+                    id, repo_url, display_url, owner, repo_name, ref, base_ref,
                     status, stage, selected_scanners_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     assessment_id,
@@ -179,6 +181,7 @@ class AssessmentStore:
                     repo.owner,
                     repo.repo,
                     repo.ref,
+                    repo.base_ref,
                     JobStatus.QUEUED.value,
                     "Queued for execution",
                     json.dumps(selected_list),

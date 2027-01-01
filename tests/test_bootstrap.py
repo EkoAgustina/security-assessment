@@ -122,6 +122,8 @@ def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
         "syft",
         "grype",
         "opengrep",
+        "gh",
+        "cosign",
         "scorecard",
     }
 
@@ -129,7 +131,7 @@ def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
     for tool_name, platform_map in bootstrap.RELEASE_CATALOG.items():
         expected = (
             expected_no_win_arm64
-            if tool_name in {"trivy", "grype", "opengrep"}
+            if tool_name in {"trivy", "grype", "opengrep", "cosign"}
             else expected_all_platforms
         )
         assert set(platform_map) == expected, f"Platform incomplete for {tool_name}"
@@ -139,12 +141,14 @@ def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
             assert asset.url.startswith("https://github.com/"), f"Invalid URL: {asset.url}"
             assert bootstrap.validate_download_url(asset.url) == asset.url
 
-    assert total_entries == 45
+    assert total_entries == 56
     trivy_asset = bootstrap.RELEASE_CATALOG["trivy"][("darwin", "arm64")]
     assert trivy_asset.version == "v0.77.0"
     assert trivy_asset.version != "v0.69.4"
     assert bootstrap.RELEASE_CATALOG["syft"][("windows", "arm64")].version == "v1.58.0"
     assert bootstrap.RELEASE_CATALOG["grype"][("darwin", "arm64")].version == "v0.124.0"
+    assert bootstrap.RELEASE_CATALOG["gh"][("windows", "arm64")].version == "v2.108.0"
+    assert bootstrap.RELEASE_CATALOG["cosign"][("darwin", "arm64")].version == "v3.1.7"
 
     win_og = bootstrap.RELEASE_CATALOG["opengrep"][("windows", "amd64")]
     assert win_og.target_name == "opengrep.exe"
@@ -430,6 +434,8 @@ def test_bootstrap_dry_run_creates_no_files_and_calls_no_network(tmp_path: Path)
         "syft",
         "grype",
         "opengrep",
+        "gh",
+        "cosign",
     }
     assert result["grype_db"] == "would-seed"
 
@@ -524,7 +530,7 @@ def test_opengrep_zip_companion_files_missing_dll_and_cumulative_limit(tmp_path:
 
 def test_bootstrap_windows_arm64_skips_missing_opengrep(tmp_path: Path, capsys) -> None:
     assets = bootstrap.select_assets("windows", "arm64", with_scorecard=False)
-    assert [a.tool for a in assets] == ["osv-scanner", "gitleaks", "actionlint", "syft"]
+    assert [a.tool for a in assets] == ["osv-scanner", "gitleaks", "actionlint", "syft", "gh"]
 
     settings = AppSettings(data_dir=tmp_path / "win-arm64", start_worker=False)
     res = bootstrap.run_bootstrap(
@@ -534,11 +540,67 @@ def test_bootstrap_windows_arm64_skips_missing_opengrep(tmp_path: Path, capsys) 
         machine="ARM64",
     )
     captured = capsys.readouterr()
-    for missing_tool in ("trivy", "grype", "opengrep"):
+    for missing_tool in ("trivy", "grype", "opengrep", "cosign"):
         assert res["tools"][missing_tool] == "unavailable"
         assert missing_tool in captured.out
     assert res["grype_db"] == "unavailable"
     assert "windows/arm64" in captured.out
+
+
+def test_gh_nested_bin_extraction_for_zip_and_tar_gz(tmp_path: Path) -> None:
+    bin_dir_zip = tmp_path / "bin-zip"
+    gh_zip_bytes = _make_zip_bytes(
+        [
+            ("gh_2.108.0_macOS_arm64/share/doc/gh", b"doc-not-binary", 0o100644),
+            ("gh_2.108.0_macOS_arm64/bin/gh", b"MACHO-gh-binary", 0o100755),
+        ]
+    )
+    gh_zip_asset = bootstrap.ToolAsset(
+        tool="gh",
+        version="v2.108.0",
+        repo="cli/cli",
+        asset_name="gh_2.108.0_macOS_arm64.zip",
+        sha256=_sha256_bytes(gh_zip_bytes),
+        archive_format="zip",
+        target_name="gh",
+    )
+    assert (
+        bootstrap.install_tool_asset(
+            gh_zip_asset,
+            bin_dir_zip,
+            os_name="darwin",
+            downloader=lambda _u, d: (d.write_bytes(gh_zip_bytes), _sha256_bytes(gh_zip_bytes))[1],
+        )
+        == "installed"
+    )
+    assert (bin_dir_zip / "gh").read_bytes() == b"MACHO-gh-binary"
+
+    bin_dir_tar = tmp_path / "bin-tar"
+    gh_tar_bytes = _make_tar_gz_bytes(
+        [
+            ("gh_2.108.0_linux_arm64/share/man/gh", b"man-not-binary", "file"),
+            ("gh_2.108.0_linux_arm64/bin/gh", b"ELF-gh-binary", "file"),
+        ]
+    )
+    gh_tar_asset = bootstrap.ToolAsset(
+        tool="gh",
+        version="v2.108.0",
+        repo="cli/cli",
+        asset_name="gh_2.108.0_linux_arm64.tar.gz",
+        sha256=_sha256_bytes(gh_tar_bytes),
+        archive_format="tar.gz",
+        target_name="gh",
+    )
+    assert (
+        bootstrap.install_tool_asset(
+            gh_tar_asset,
+            bin_dir_tar,
+            os_name="linux",
+            downloader=lambda _u, d: (d.write_bytes(gh_tar_bytes), _sha256_bytes(gh_tar_bytes))[1],
+        )
+        == "installed"
+    )
+    assert (bin_dir_tar / "gh").read_bytes() == b"ELF-gh-binary"
 
 
 def test_bootstrap_grype_offline_db_seeding_and_skip_when_present(

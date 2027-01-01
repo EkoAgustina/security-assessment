@@ -80,7 +80,10 @@ SCANNER_TO_DOMAIN: dict[str, str] = {
     "zizmor": "ci_cd",
     "actionlint": "ci_cd",
     "malcontent": "behavior",
+    "malcontent-diff": "behavior",
+    "guarddog": "behavior",
     "scorecard": "posture",
+    "provenance": "posture",
 }
 
 
@@ -208,6 +211,23 @@ def _compute_finding_likelihood(finding: NormalizedFinding) -> float:
         if finding.severity == Severity.HIGH:
             return 0.35
         return 0.10
+
+    if scanner == "malcontent-diff":
+        if finding.severity == Severity.CRITICAL:
+            return 0.85
+        if finding.severity == Severity.HIGH:
+            return 0.60
+        return 0.25
+
+    if scanner == "guarddog":
+        if finding.severity in {Severity.CRITICAL, Severity.HIGH}:
+            return 0.70
+        if finding.severity == Severity.MEDIUM:
+            return 0.40
+        return 0.20
+
+    if scanner == "provenance":
+        return 0.45
 
     if scanner == "scorecard":
         return 0.50

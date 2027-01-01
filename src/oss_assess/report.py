@@ -83,6 +83,11 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
             f"- **Assessment ID:** `{assessment['id']}`",
             f"- **Repository URL:** {assessment['display_url']}",
             f"- **Ref / Tag:** {assessment.get('ref') or 'default'}",
+            *(
+                [f"- **Base Ref (Behavioral Diff):** `{assessment['base_ref']}`"]
+                if assessment.get("base_ref")
+                else []
+            ),
             f"- **Scanned Commit SHA:** `{commit_sha}`",
             f"- **Job Status:** `{assessment['status']}`",
             f"- **Selected Scanners:** {scope_text}",

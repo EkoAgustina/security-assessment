@@ -82,7 +82,11 @@ def _compute_category_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
             for f in findings
             if f.get("scanner") == "trivy" or f.get("category") == "iac-misconfiguration"
         ),
-        "code": sum(1 for f in findings if f.get("scanner") in {"opengrep", "malcontent"}),
+        "code": sum(
+            1
+            for f in findings
+            if f.get("scanner") in {"opengrep", "malcontent", "malcontent-diff", "guarddog"}
+        ),
     }
 
 
@@ -220,6 +224,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         notice_message: str | None = None,
         repo_url_value: str = "",
         ref_value: str = "",
+        base_ref_value: str = "",
         selected_scanners_value: list[str] | None = None,
     ) -> Response:
         csrf_token, is_new = _get_or_issue_csrf_token(request)
@@ -245,6 +250,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "notice_message": notice_message,
             "repo_url_value": repo_url_value,
             "ref_value": ref_value,
+            "base_ref_value": base_ref_value,
             "github_token_configured": bool(active_settings.github_token),
         }
         response = templates.TemplateResponse(
@@ -271,6 +277,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         request: Request,
         repo_url: Annotated[str, Form()] = "",
         ref: Annotated[str, Form()] = "",
+        base_ref: Annotated[str, Form()] = "",
         csrf_token: Annotated[str, Form()] = "",
         scanners: Annotated[list[str] | None, Form()] = None,
     ) -> Response:
@@ -285,6 +292,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 error_message="Unknown scanner selected. Please choose from the listed scanners.",
                 repo_url_value=repo_url,
                 ref_value=ref,
+                base_ref_value=base_ref,
                 selected_scanners_value=[
                     name for name in cleaned_scanners if name in registered_scanner_set
                 ],
@@ -300,11 +308,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 error_message="Please select at least one scanner before starting an assessment.",
                 repo_url_value=repo_url,
                 ref_value=ref,
+                base_ref_value=base_ref,
                 selected_scanners_value=[],
             )
 
         try:
-            parsed_repo = validate_github_url(repo_url, ref or None)
+            parsed_repo = validate_github_url(repo_url, ref or None, base_ref or None)
         except SecurityError as exc:
             return _render_index(
                 request,
@@ -312,6 +321,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 error_message=str(exc),
                 repo_url_value=repo_url,
                 ref_value=ref,
+                base_ref_value=base_ref,
                 selected_scanners_value=selected_ordered,
             )
 

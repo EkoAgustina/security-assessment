@@ -343,6 +343,7 @@ def test_trivy_syft_grype_registration_and_offline_invariants() -> None:
     names = [adapter.name for adapter in build_stage1_scanners()]
     assert names == [
         "scorecard",
+        "provenance",
         "osv-scanner",
         "syft",
         "grype",
@@ -352,6 +353,8 @@ def test_trivy_syft_grype_registration_and_offline_invariants() -> None:
         "trivy",
         "opengrep",
         "malcontent",
+        "malcontent-diff",
+        "guarddog",
     ]
     assert names.index("syft") < names.index("grype")
 
@@ -370,3 +373,17 @@ def test_trivy_syft_grype_registration_and_offline_invariants() -> None:
     assert '"GRYPE_DB_AUTO_UPDATE": "false"' in grype_src
     assert '"GRYPE_DB_VALIDATE_AGE": "false"' in grype_src
     assert '"--"' in grype_src
+
+    diff_src = (SRC_ROOT / "scanners" / "malcontent_diff.py").read_text(encoding="utf-8")
+    assert '"diff"' in diff_src
+    assert '"--file-risk-increase"' in diff_src
+    assert '"--"' in diff_src
+
+    prov_src = (SRC_ROOT / "scanners" / "provenance.py").read_text(encoding="utf-8")
+    assert '"attestation"' in prov_src
+    assert '"verify-blob"' in prov_src
+    assert '"--"' in prov_src
+
+    gd_src = (SRC_ROOT / "scanners" / "guarddog.py").read_text(encoding="utf-8")
+    assert '"--output-format=json"' in gd_src
+    assert '"--"' in gd_src

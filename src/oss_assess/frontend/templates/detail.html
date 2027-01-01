@@ -16,6 +16,9 @@
         <h1>{{ assessment.owner }}/{{ assessment.repo_name }}</h1>
         <p class="muted">
           {{ assessment.display_url }} &middot; Ref: <code>{{ assessment.ref or 'default' }}</code>
+          {% if assessment.base_ref %}
+            &middot; Base Ref: <code>{{ assessment.base_ref }}</code>
+          {% endif %}
         </p>
       </div>
       {% if assessment.status == 'DONE' %}
@@ -56,6 +59,7 @@
           <li data-step="clone">Clone repository (safe, no hooks or submodules)</li>
           <li data-step="inspect">Detect ecosystems &amp; commit SHA</li>
           <li data-step="scorecard">OpenSSF Scorecard</li>
+          <li data-step="provenance">Release Provenance (gh / cosign)</li>
           <li data-step="osv-scanner">OSV-Scanner (offline)</li>
           <li data-step="syft">Syft (CycloneDX SBOM)</li>
           <li data-step="grype">Grype (SBOM CVE scan)</li>
@@ -65,6 +69,8 @@
           <li data-step="trivy">Trivy (IaC misconfig)</li>
           <li data-step="opengrep">Opengrep (local SAST rules)</li>
           <li data-step="malcontent">Malcontent (optional behavior analysis)</li>
+          <li data-step="malcontent-diff">Malcontent Diff (Base Ref comparison)</li>
+          <li data-step="guarddog">GuardDog (npm/PyPI/Go heuristics)</li>
           <li data-step="finalize">Finalize &amp; calculate risk score</li>
         </ul>
       </div>

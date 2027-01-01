@@ -58,6 +58,7 @@ class ParsedRepo(BaseModel):
     clone_url: str
     display_url: str
     ref: str | None = None
+    base_ref: str | None = None
 
 
 class RepoProfile(BaseModel):

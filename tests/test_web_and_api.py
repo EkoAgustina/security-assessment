@@ -712,3 +712,50 @@ def test_sbom_export_endpoint_and_cleanup_on_deletes(client: TestClient, test_se
     )
     assert not (test_settings.sboms_dir / f"{aid_all}.cdx.json").exists()
     assert (test_settings.sboms_dir / f"{aid_active}.cdx.json").exists()
+
+
+def test_base_ref_validation_persistence_and_rendering(client: TestClient) -> None:
+    csrf = _get_csrf(client)
+    store: AssessmentStore = client.app.state.store
+
+    # Invalid base_ref rejected with HTTP 400
+    for bad_base in ("-bad", "v1..v2", "../etc"):
+        bad_resp = client.post(
+            "/assessments",
+            data={
+                "repo_url": "https://github.com/octocat/hello-world",
+                "ref": "v2.0.0",
+                "base_ref": bad_base,
+                "csrf_token": csrf,
+                "scanners": ["malcontent-diff"],
+            },
+        )
+        assert bad_resp.status_code == 400
+
+    # Valid base_ref accepted, persisted in SQLite, and shown in detail & Markdown
+    ok_resp = client.post(
+        "/assessments",
+        data={
+            "repo_url": "https://github.com/octocat/hello-world",
+            "ref": "v2.0.0",
+            "base_ref": "v1.0.0",
+            "csrf_token": csrf,
+            "scanners": ["malcontent-diff"],
+        },
+        follow_redirects=False,
+    )
+    assert ok_resp.status_code == 303
+    aid = ok_resp.headers["location"].rsplit("/", 1)[-1]
+    saved = store.get_assessment(aid)
+    assert saved is not None
+    assert saved["base_ref"] == "v1.0.0"
+
+    detail = client.get(f"/assessments/{aid}")
+    assert detail.status_code == 200
+    assert "Base Ref:" in detail.text
+    assert "v1.0.0" in detail.text
+
+    md = client.get(f"/assessments/{aid}/export/markdown")
+    assert md.status_code == 200
+    assert "Base Ref (Behavioral Diff):" in md.text
+    assert "v1.0.0" in md.text

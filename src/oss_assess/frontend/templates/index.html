@@ -44,6 +44,17 @@
           autocomplete="off"
         >
       </div>
+      <div class="form-row form-row-compact">
+        <label for="base_ref">Base Ref / Tag (optional, for behavioral diff)</label>
+        <input
+          id="base_ref"
+          name="base_ref"
+          type="text"
+          placeholder="e.g. v1.0.0"
+          value="{{ base_ref_value }}"
+          autocomplete="off"
+        >
+      </div>
       <button type="submit" class="btn btn-primary">Start Assessment</button>
     </div>
 

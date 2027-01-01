@@ -432,3 +432,55 @@ def test_executive_summary_iac_four_facets_and_dedup_deps() -> None:
     assert "Dockerfile" in iac_kf["what_found"]
     assert "AVD-DS-0002" in iac_kf["what_found"]
     assert "root" in iac_kf["potential_impact"].lower()
+
+
+def test_executive_summary_malcontent_diff_guarddog_and_provenance() -> None:
+    assessment = {
+        "owner": "octocat",
+        "repo_name": "batch2-demo",
+        "coverage_complete": True,
+        "risk_level": "HIGH",
+        "severity_counts": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 1, "INFO": 0},
+        "scanner_runs": [
+            {
+                "scanner_name": "provenance",
+                "status": "FINDINGS",
+                "details": {"artifact_name": "demo-v2.tar.gz"},
+            },
+            {"scanner_name": "malcontent-diff", "status": "FINDINGS"},
+            {"scanner_name": "guarddog", "status": "FINDINGS"},
+        ],
+        "findings": [
+            {
+                "finding_id": "malcontent-diff:install.sh:added",
+                "scanner": "malcontent-diff",
+                "severity": "HIGH",
+                "metadata": {"change_type": "added"},
+            },
+            {
+                "finding_id": "guarddog:npm:exec-base64:index.js:5",
+                "scanner": "guarddog",
+                "severity": "HIGH",
+                "metadata": {"rule_id": "exec-base64", "ecosystem": "npm"},
+            },
+            {
+                "finding_id": "provenance:unverified:demo-v2.tar.gz",
+                "scanner": "provenance",
+                "severity": "LOW",
+                "metadata": {"artifact_name": "demo-v2.tar.gz", "provenance_verified": False},
+            },
+        ],
+    }
+    summary = build_executive_summary(assessment)
+    _assert_four_facets(summary["key_findings"])
+    beh_kf = next(
+        k for k in summary["key_findings"] if k["domain"] == "Behavioral & Capability Signals"
+    )
+    assert "behavioral capability diff" in beh_kf["what_found"].lower()
+    assert "guarddog" in beh_kf["what_found"].lower()
+
+    posture_kf = next(
+        k for k in summary["key_findings"] if k["domain"] == "Project Maintenance & Provenance"
+    )
+    assert "demo-v2.tar.gz" in posture_kf["what_found"]
+    assert "not proof of malware" in posture_kf["what_found"].lower()

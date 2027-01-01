@@ -57,6 +57,13 @@ Because static scanners vary substantially in precision and exploitability conte
 | `malcontent` | `RiskLevel=CRITICAL` | 0.75 | High-risk binary/script capability indicator |
 | `malcontent` | `RiskLevel=HIGH` | 0.35 | Elevated capability signal requiring manual context check |
 | `malcontent` | `RiskLevel=MEDIUM` | 0.10 | Common capability indicator (e.g., networking/process spawn) |
+| `malcontent-diff` | `RiskLevel=CRITICAL` | 0.85 | Newly introduced or escalated critical capability vs Base Ref |
+| `malcontent-diff` | `RiskLevel=HIGH` | 0.60 | Newly introduced or escalated high-risk capability vs Base Ref |
+| `malcontent-diff` | `RiskLevel=MEDIUM` | 0.25 | Newly introduced medium capability delta vs Base Ref |
+| `guarddog` | `CRITICAL`/`HIGH` heuristic | 0.70 | High-risk npm/PyPI/Go supply-chain execution/exfiltration heuristic |
+| `guarddog` | `MEDIUM` heuristic | 0.40 | Moderate supply-chain package/source heuristic |
+| `guarddog` | `LOW` heuristic | 0.20 | Low-confidence supply-chain metadata signal |
+| `provenance` | Missing release attestation/Cosign (`LOW`) | 0.45 | Supply-chain provenance hygiene warning (never escalates to High/Critical or malware verdict) |
 | `scorecard` | Maintenance posture check `< 10` | 0.50 | Repository governance and maintenance posture signal |
 
 Each finding's individual effective risk is:
@@ -78,8 +85,10 @@ Findings are partitioned into seven NIST SSDF-aligned security domains, each wit
 | `secrets` | Exposed Secrets & Credentials | `gitleaks` | 0.90 | 0.15 |
 | `iac_misconfig` | IaC & Container Configuration | `trivy` | 0.80 | 0.15 |
 | `ci_cd` | CI/CD Workflow Security | `zizmor`, `actionlint` | 0.70 | 0.15 |
-| `behavior` | Behavioral & Capability Signals | `malcontent` | 0.85 (0.18 if MEDIUM-only) | 0.12 |
-| `posture` | Project Maintenance Posture | `scorecard` | 0.45 | 0.10 |
+| `behavior` | Behavioral & Capability Signals | `malcontent`, `malcontent-diff`, `guarddog` | 0.85 (0.18 if MEDIUM-only) | 0.12 |
+| `posture` | Project Maintenance Posture | `scorecard`, `provenance` | 0.45 | 0.10 |
+
+**Non-Malware Provenance Rule:** Missing GitHub Artifact Attestations or Cosign signatures (`provenance`) are always emitted as `Severity.LOW` with $L_i = 0.45$ ($r_i = 0.1125$) inside the `posture` domain. They never satisfy the serious-signal or Critical evidence gates and are never treated as an automatic malware verdict.
 
 **Cross-Scanner Dependency Advisory Deduplication (Anti-Double-Counting):**
 Before aggregating the `dependencies` domain, findings emitted by `osv-scanner` and `grype` are clustered when they refer to the same normalized package name (`package_name.lower()`) **and** share any advisory identifier across primary vulnerability IDs, `aliases`, or `group_ids` (e.g., `GHSA-xxxx` with alias `CVE-2026-1234` from `osv-scanner` and `CVE-2026-1234` from `grype`). Within each duplicate cluster, only the single highest-risk entry ($\max(r_i, I_i)$) enters the Noisy-OR product so scanning with two complementary engines never artificially inflates the score.

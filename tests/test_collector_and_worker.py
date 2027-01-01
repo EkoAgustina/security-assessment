@@ -534,3 +534,71 @@ def test_syft_to_grype_sbom_handoff_and_directory_fallback(
     )
     assert len(runner2.grype_targets) == 1
     assert runner2.grype_targets[0].startswith("dir:")
+
+
+def test_worker_dual_clone_for_base_ref_and_guaranteed_cleanup(
+    test_settings: AppSettings, test_store: AssessmentStore
+) -> None:
+    from oss_assess.collector import CollectionError
+
+    repo = _repo("v2.0.0").model_copy(update={"base_ref": "v1.0.0"})
+    aid = test_store.create_assessment(repo, selected_scanners=["malcontent-diff"])
+
+    cloned_refs: list[tuple[str | None, Path]] = []
+    seen_base_dirs: list[Path | None] = []
+
+    class FakeDiffAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__("malcontent-diff", ExecutionPhase.SCAN, ScannerStatus.PASS)
+            self.base_repo_dir: Path | None = None
+
+        def run(self, repo_dir, repo_arg, profile, runner, settings):
+            seen_base_dirs.append(self.base_repo_dir)
+            assert self.base_repo_dir is not None and self.base_repo_dir.exists()
+            return super().run(repo_dir, repo_arg, profile, runner, settings)
+
+    def fake_clone(repo_arg: ParsedRepo, dest_dir: Path, *, settings: AppSettings, runner):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        cloned_refs.append((repo_arg.ref, dest_dir))
+        return dest_dir
+
+    execute_assessment_pipeline(
+        aid,
+        repo,
+        settings=test_settings,
+        store=test_store,
+        scanners=[FakeDiffAdapter()],
+        selected_scanners=["malcontent-diff"],
+        cloner=fake_clone,
+        metadata_fetcher=lambda _r, _s: ({}, "OK", "ok"),
+    )
+    assert [ref for ref, _ in cloned_refs] == ["v2.0.0", "v1.0.0"]
+    assert seen_base_dirs and seen_base_dirs[0] == test_settings.clones_dir / f"{aid}_base"
+    assert not (test_settings.clones_dir / aid).exists()
+    assert not (test_settings.clones_dir / f"{aid}_base").exists()
+
+    # Even if base clone fails partway, both directories are cleaned up
+    aid_fail = test_store.create_assessment(repo, selected_scanners=["malcontent-diff"])
+
+    def failing_second_clone(
+        repo_arg: ParsedRepo, dest_dir: Path, *, settings: AppSettings, runner
+    ):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if repo_arg.ref == "v1.0.0":
+            raise CollectionError("mock base ref clone error")
+        return dest_dir
+
+    execute_assessment_pipeline(
+        aid_fail,
+        repo,
+        settings=test_settings,
+        store=test_store,
+        scanners=[FakeDiffAdapter()],
+        selected_scanners=["malcontent-diff"],
+        cloner=failing_second_clone,
+        metadata_fetcher=lambda _r, _s: ({}, "OK", "ok"),
+    )
+    assert not (test_settings.clones_dir / aid_fail).exists()
+    assert not (test_settings.clones_dir / f"{aid_fail}_base").exists()
+    saved_fail = test_store.get_assessment(aid_fail)
+    assert saved_fail is not None and saved_fail["status"] == JobStatus.FAILED.value

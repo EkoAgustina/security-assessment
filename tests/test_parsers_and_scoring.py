@@ -1720,3 +1720,329 @@ def test_scoring_cross_scanner_dedup_and_trivy_iac_domain() -> None:
     assert iac_row["label"] == "IaC & Container Configuration"
     assert iac_row["ceiling_pct"] == 80
     assert iac_row["domain_risk_pct"] <= 80.0
+
+
+def test_malcontent_diff_parser_and_adapter(monkeypatch, test_settings: AppSettings) -> None:
+    import json
+
+    from oss_assess.scanners.malcontent_diff import (
+        MalcontentDiffAdapter,
+        parse_malcontent_diff_json,
+    )
+
+    base_dir = test_settings.clones_dir / "diff_base"
+    repo_dir = test_settings.clones_dir / "diff_target"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    repo_dir.mkdir(parents=True, exist_ok=True)
+
+    raw = json.dumps(
+        {
+            "Diff": {
+                "Added": {
+                    str(repo_dir / "scripts" / "postinstall.sh"): {
+                        "Path": str(repo_dir / "scripts" / "postinstall.sh"),
+                        "RiskLevel": "CRITICAL",
+                        "RiskScore": 4,
+                        "Behaviors": [
+                            {
+                                "ID": "c2/reverse-shell",
+                                "Description": f"Reverse shell in {repo_dir}/scripts",
+                                "RiskLevel": "CRITICAL",
+                            }
+                        ],
+                    },
+                    str(repo_dir / ".git" / "hooks" / "pre-commit.sample"): {
+                        "Path": str(repo_dir / ".git" / "hooks" / "pre-commit.sample"),
+                        "RiskLevel": "HIGH",
+                        "Behaviors": [{"ID": "shell/exec", "RiskLevel": "HIGH"}],
+                    },
+                },
+                "Modified": [
+                    {
+                        "Path": str(repo_dir / "src" / "updater.py"),
+                        "PreviousRiskLevel": "LOW",
+                        "RiskLevel": "HIGH",
+                        "PreviousRiskScore": 1,
+                        "RiskScore": 3,
+                        "Behaviors": [
+                            {
+                                "ID": "net/exfil",
+                                "Description": "Uploads env variables",
+                                "RiskLevel": "HIGH",
+                            }
+                        ],
+                    }
+                ],
+            }
+        }
+    )
+    findings = parse_malcontent_diff_json(raw, repo_dir=repo_dir, base_dir=base_dir)
+    assert len(findings) == 2
+    by_path = {f.file_path: f for f in findings}
+    assert ".git/hooks/pre-commit.sample" not in by_path
+    added = by_path["scripts/postinstall.sh"]
+    assert added.finding_id == "malcontent-diff:scripts/postinstall.sh:added"
+    assert added.severity == Severity.CRITICAL
+    assert added.category == "behavioral-diff"
+    assert str(repo_dir) not in added.description
+
+    modified = by_path["src/updater.py"]
+    assert modified.finding_id == "malcontent-diff:src/updater.py:modified"
+    assert modified.severity == Severity.HIGH
+    assert "LOW to HIGH" in modified.description
+
+    # Skip when no base_ref provided
+    adapter = MalcontentDiffAdapter(base_repo_dir=base_dir)
+    skip_res = adapter.run(
+        repo_dir,
+        _sample_repo(),
+        RepoProfile(),
+        StubRunner(CommandResult(args=(), returncode=0, stdout="{}", stderr="", duration_ms=1)),
+        test_settings,
+    )
+    assert skip_res.status == ScannerStatus.SKIPPED
+    assert "No base ref" in skip_res.reason
+
+    # Run with base_ref -> offline CLI & clean env
+    monkeypatch.setattr(
+        "oss_assess.scanners.malcontent_diff.resolve_binary", lambda _n: "/usr/bin/mal"
+    )
+    runner = StubRunner(CommandResult(args=(), returncode=0, stdout=raw, stderr="", duration_ms=9))
+    repo_with_base = _sample_repo().model_copy(update={"base_ref": "v1.0.0"})
+    run_res = adapter.run(repo_dir, repo_with_base, RepoProfile(), runner, test_settings)
+    assert run_res.status == ScannerStatus.FINDINGS
+    assert len(run_res.findings) == 2
+    called_args, called_env = runner.calls[0]
+    assert called_args[1] == "diff"
+    assert "--file-risk-increase" in called_args
+    assert "--" in called_args
+    assert "GITHUB_TOKEN" not in called_env
+
+
+def test_provenance_adapter_verified_unverified_oversized_and_cleanup(
+    monkeypatch, test_settings: AppSettings
+) -> None:
+    from oss_assess.scanners.provenance import ProvenanceAdapter
+
+    test_settings.ensure_dirs()
+    repo_dir = test_settings.clones_dir / "prov-repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    downloaded_paths: list[Path] = []
+
+    def fake_download(_url: str, dest: Path, **_kwargs) -> str:
+        dest.write_bytes(b"fake-release-artifact")
+        downloaded_paths.append(dest)
+        return "0" * 64
+
+    release_ok = {
+        "tag_name": "v2.0.0",
+        "assets": [
+            {
+                "name": "tool-linux.tar.gz",
+                "size": 1024,
+                "browser_download_url": "https://github.com/octocat/hello-world/releases/download/v2.0.0/tool-linux.tar.gz",
+            }
+        ],
+    }
+
+    monkeypatch.setattr(
+        "oss_assess.scanners.provenance.resolve_binary",
+        lambda name: "/usr/bin/gh" if name == "gh" else None,
+    )
+
+    # 1. Verified via gh attestation verify -> PASS & temp dir cleaned up
+    adapter_ok = ProvenanceAdapter(
+        release_fetcher=lambda _r, _s: (release_ok, None),
+        asset_downloader=fake_download,
+    )
+    gh_pass = StubRunner(
+        CommandResult(
+            args=(),
+            returncode=0,
+            stdout='[{"verificationResult": {}}]',
+            stderr="",
+            duration_ms=5,
+        )
+    )
+    res_pass = adapter_ok.run(repo_dir, _sample_repo(), RepoProfile(), gh_pass, test_settings)
+    assert res_pass.status == ScannerStatus.PASS
+    assert res_pass.findings == []
+    assert downloaded_paths and not downloaded_paths[-1].exists()
+
+    # 2. Unverified -> single LOW warning, explicitly NOT proof of malware
+    gh_fail = StubRunner(
+        CommandResult(args=(), returncode=1, stdout="", stderr="no attestations", duration_ms=5)
+    )
+    res_warn = adapter_ok.run(repo_dir, _sample_repo(), RepoProfile(), gh_fail, test_settings)
+    assert res_warn.status == ScannerStatus.FINDINGS
+    assert len(res_warn.findings) == 1
+    warn = res_warn.findings[0]
+    assert warn.severity == Severity.LOW
+    assert warn.category == "supply-chain-provenance"
+    assert warn.finding_id == "provenance:unverified:tool-linux.tar.gz"
+    assert "NOT proof of malware" in warn.description
+
+    # 3. No release -> SKIPPED
+    adapter_none = ProvenanceAdapter(
+        release_fetcher=lambda _r, _s: (None, None),
+        asset_downloader=fake_download,
+    )
+    assert (
+        adapter_none.run(repo_dir, _sample_repo(), RepoProfile(), gh_pass, test_settings).status
+        == ScannerStatus.SKIPPED
+    )
+
+    # 4. Only > 25 MB assets -> SKIPPED
+    release_big = {
+        "tag_name": "v2.0.0",
+        "assets": [
+            {
+                "name": "huge-installer.dmg",
+                "size": 30 * 1024 * 1024,
+                "browser_download_url": "https://github.com/octocat/hello-world/releases/download/v2.0.0/huge.dmg",
+            }
+        ],
+    }
+    adapter_big = ProvenanceAdapter(
+        release_fetcher=lambda _r, _s: (release_big, None),
+        asset_downloader=fake_download,
+    )
+    res_big = adapter_big.run(repo_dir, _sample_repo(), RepoProfile(), gh_pass, test_settings)
+    assert res_big.status == ScannerStatus.SKIPPED
+    assert "25 MB" in res_big.reason
+
+
+def test_guarddog_parser_adapter_and_scoring_weights(
+    monkeypatch, test_settings: AppSettings
+) -> None:
+    import json
+
+    from oss_assess.models import NormalizedFinding
+    from oss_assess.scanners.guarddog import GuardDogAdapter, parse_guarddog_json
+
+    repo_dir = test_settings.clones_dir / "gd-repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(
+        {
+            "results": {
+                "exec-base64": [
+                    {
+                        "location": str(repo_dir / "setup.py"),
+                        "line": 14,
+                        "code": "exec(base64.b64decode(payload))",
+                        "message": "Detected obfuscated base64 execution",
+                    },
+                    {
+                        "location": str(repo_dir / ".git" / "hooks" / "sample.py"),
+                        "line": 2,
+                        "message": "Should be ignored inside .git",
+                    },
+                ],
+                "empty-information": [
+                    {
+                        "location": str(repo_dir / "pyproject.toml"),
+                        "message": "Missing project description",
+                    }
+                ],
+            }
+        }
+    )
+    findings = parse_guarddog_json(raw, ecosystem="pypi", repo_dir=repo_dir)
+    assert len(findings) == 2
+    by_rule = {f.metadata["rule_id"]: f for f in findings}
+    assert by_rule["exec-base64"].severity == Severity.HIGH
+    assert by_rule["exec-base64"].file_path == "setup.py"
+    assert by_rule["exec-base64"].line_number == 14
+    assert by_rule["exec-base64"].finding_id == "guarddog:pypi:exec-base64:setup.py:14"
+    assert by_rule["empty-information"].severity == Severity.MEDIUM
+
+    adapter = GuardDogAdapter()
+    # Skips unsupported Rust-only repo
+    skip_rust = adapter.run(
+        repo_dir,
+        _sample_repo(),
+        RepoProfile(detected_ecosystems=["crates.io"]),
+        StubRunner(CommandResult(args=(), returncode=0, stdout="{}", stderr="", duration_ms=1)),
+        test_settings,
+    )
+    assert skip_rust.status == ScannerStatus.SKIPPED
+
+    # Runs offline for PyPI with sanitized env
+    monkeypatch.setattr(
+        "oss_assess.scanners.guarddog.resolve_binary", lambda _n: "/usr/bin/guarddog"
+    )
+    gd_runner = StubRunner(
+        CommandResult(args=(), returncode=1, stdout=raw, stderr="", duration_ms=6)
+    )
+    res_ok = adapter.run(
+        repo_dir,
+        _sample_repo(),
+        RepoProfile(detected_ecosystems=["PyPI"]),
+        gd_runner,
+        test_settings,
+    )
+    assert res_ok.status == ScannerStatus.FINDINGS
+    called_args, called_env = gd_runner.calls[0]
+    assert called_args[1:4] == ["pypi", "scan", "--output-format=json"]
+    assert "--" in called_args
+    assert "GITHUB_TOKEN" not in called_env
+
+    # Scoring confidence check: malcontent-diff HIGH (0.60) > static malcontent HIGH (0.35),
+    # guarddog HIGH (0.70), provenance LOW (0.45 -> stays LOW, never High/Critical)
+    s_static_mal = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="malcontent",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[
+                    NormalizedFinding(
+                        finding_id="m1",
+                        scanner="malcontent",
+                        severity=Severity.HIGH,
+                        category="behavior-capability",
+                        title="cap",
+                    )
+                ],
+            )
+        ]
+    )
+    s_diff_mal = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="malcontent-diff",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[
+                    NormalizedFinding(
+                        finding_id="md1",
+                        scanner="malcontent-diff",
+                        severity=Severity.HIGH,
+                        category="behavioral-diff",
+                        title="diff cap",
+                    )
+                ],
+            )
+        ]
+    )
+    s_prov = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="provenance",
+                phase=ExecutionPhase.FETCH,
+                status=ScannerStatus.FINDINGS,
+                findings=[
+                    NormalizedFinding(
+                        finding_id="provenance:unverified:app.tar.gz",
+                        scanner="provenance",
+                        severity=Severity.LOW,
+                        category="supply-chain-provenance",
+                        title="Unverified release",
+                    )
+                ],
+            )
+        ]
+    )
+    assert s_diff_mal.risk_score > s_static_mal.risk_score
+    assert s_prov.risk_level.value == "LOW"
+    assert s_prov.risk_score <= 15

@@ -70,6 +70,8 @@ TOOL_INSTALL_ORDER: tuple[str, ...] = (
     "syft",
     "grype",
     "opengrep",
+    "gh",
+    "cosign",
     "scorecard",
 )
 
@@ -368,6 +370,87 @@ _RAW_SPECS: dict[str, dict[str, object]] = {
             ),
         },
     },
+    "gh": {
+        "version": "v2.108.0",
+        "repo": "cli/cli",
+        "optional": False,
+        "assets": {
+            ("darwin", "amd64"): (
+                "gh_2.108.0_macOS_amd64.zip",
+                "6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4",
+                "zip",
+                "gh",
+            ),
+            ("darwin", "arm64"): (
+                "gh_2.108.0_macOS_arm64.zip",
+                "1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509",
+                "zip",
+                "gh",
+            ),
+            ("linux", "amd64"): (
+                "gh_2.108.0_linux_amd64.tar.gz",
+                "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
+                "tar.gz",
+                "gh",
+            ),
+            ("linux", "arm64"): (
+                "gh_2.108.0_linux_arm64.tar.gz",
+                "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02",
+                "tar.gz",
+                "gh",
+            ),
+            ("windows", "amd64"): (
+                "gh_2.108.0_windows_amd64.zip",
+                "fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7",
+                "zip",
+                "gh.exe",
+            ),
+            ("windows", "arm64"): (
+                "gh_2.108.0_windows_arm64.zip",
+                "b5c83ab9c836e89ebbe779902495565903b9eddf98688c7bf4af8898693c087e",
+                "zip",
+                "gh.exe",
+            ),
+        },
+    },
+    "cosign": {
+        "version": "v3.1.7",
+        "repo": "sigstore/cosign",
+        "optional": False,
+        "allow_missing_platform": True,
+        "assets": {
+            ("darwin", "amd64"): (
+                "cosign-darwin-amd64",
+                "95e7b4de8ede9874d7e3550e80ba792341490fa6ad33b8dd704dec9fa86943b6",
+                "raw",
+                "cosign",
+            ),
+            ("darwin", "arm64"): (
+                "cosign-darwin-arm64",
+                "b631fe3891235e5359c0564b789b958862b36cb16ef476954caac7e57c150522",
+                "raw",
+                "cosign",
+            ),
+            ("linux", "amd64"): (
+                "cosign-linux-amd64",
+                "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
+                "raw",
+                "cosign",
+            ),
+            ("linux", "arm64"): (
+                "cosign-linux-arm64",
+                "c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977",
+                "raw",
+                "cosign",
+            ),
+            ("windows", "amd64"): (
+                "cosign-windows-amd64.exe",
+                "be12bfd0f59136ea1c044edbca976a15b448a931239c58e020edc90dd6721695",
+                "raw",
+                "cosign.exe",
+            ),
+        },
+    },
     "scorecard": {
         "version": "v5.7.0",
         "repo": "ossf/scorecard",
@@ -639,6 +722,31 @@ def _validate_archive_member_path(member_name: str) -> str:
     return parts[-1]
 
 
+def _pick_archive_entry(
+    matches: list, target_name: str, get_name: Callable[[object], str], archive_kind: str
+):
+    """Select exact single match; if multiple share basename, prefer `/bin/<target_name>`."""
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        bin_suffix = f"/bin/{target_name}"
+        bin_exact = f"bin/{target_name}"
+        preferred = [
+            item
+            for item in matches
+            if (
+                get_name(item).replace("\\", "/").endswith(bin_suffix)
+                or get_name(item).replace("\\", "/").lstrip("./") == bin_exact
+            )
+        ]
+        if len(preferred) == 1:
+            return preferred[0]
+    raise BootstrapError(
+        f"Expected exactly 1 '{target_name}' entry in {archive_kind} archive, "
+        f"found {len(matches)}."
+    )
+
+
 def _extract_from_tar_gz(
     archive_path: Path,
     target_name: str,
@@ -665,11 +773,7 @@ def _extract_from_tar_gz(
                 if basename == target_name:
                     matches.append(member)
 
-            if len(matches) != 1:
-                raise BootstrapError(
-                    f"Diharapkan tepat 1 biner '{target_name}' di arsip, ditemukan {len(matches)}."
-                )
-            chosen = matches[0]
+            chosen = _pick_archive_entry(matches, target_name, lambda m: m.name, "tar.gz")
             if chosen.size > max_bytes:
                 raise BootstrapError(
                     f"Ukuran biner '{target_name}' ({chosen.size} byte) melebihi batas {max_bytes}."
@@ -715,13 +819,13 @@ def _extract_from_zip_files(
                     matches[basename].append(info)
 
             total_declared = 0
+            selected_infos: dict[str, zipfile.ZipInfo] = {}
             for name in unique_names:
-                found = matches[name]
-                if len(found) != 1:
-                    raise BootstrapError(
-                        f"Diharapkan tepat 1 berkas '{name}' di arsip zip, ditemukan {len(found)}."
-                    )
-                total_declared += found[0].file_size
+                chosen = _pick_archive_entry(
+                    matches[name], name, lambda info: info.filename, "zip"
+                )
+                selected_infos[name] = chosen
+                total_declared += chosen.file_size
                 if total_declared > max_bytes:
                     raise BootstrapError(
                         f"Total ukuran hasil ekstraksi ({total_declared} byte) "
@@ -730,7 +834,7 @@ def _extract_from_zip_files(
 
             total_written = 0
             for name in unique_names:
-                chosen = matches[name][0]
+                chosen = selected_infos[name]
                 remaining = max_bytes - total_written
                 if remaining < 0:
                     raise BootstrapError(

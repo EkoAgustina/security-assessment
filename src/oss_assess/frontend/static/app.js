@@ -5,6 +5,7 @@
     "clone",
     "inspect",
     "scorecard",
+    "provenance",
     "osv-scanner",
     "syft",
     "grype",
@@ -14,11 +15,14 @@
     "trivy",
     "opengrep",
     "malcontent",
+    "malcontent-diff",
+    "guarddog",
     "finalize"
   ];
 
   var SCANNER_STEPS = {
     scorecard: true,
+    provenance: true,
     "osv-scanner": true,
     syft: true,
     grype: true,
@@ -27,7 +31,9 @@
     actionlint: true,
     trivy: true,
     opengrep: true,
-    malcontent: true
+    malcontent: true,
+    "malcontent-diff": true,
+    guarddog: true
   };
 
   function detectStepIndex(stageText) {
@@ -430,7 +436,12 @@
         return rowScanner === "trivy";
       }
       if (activeQuickFilter === "code") {
-        return rowScanner === "opengrep" || rowScanner === "malcontent";
+        return (
+          rowScanner === "opengrep" ||
+          rowScanner === "malcontent" ||
+          rowScanner === "malcontent-diff" ||
+          rowScanner === "guarddog"
+        );
       }
       return true;
     }
