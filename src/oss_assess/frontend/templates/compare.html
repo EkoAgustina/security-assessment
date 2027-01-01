@@ -1,0 +1,514 @@
+{% extends "base.html" %}
+{% block title %}Assessment Comparison — {{ base.owner }}/{{ base.repo_name }}{% endblock %}
+
+{% block content %}
+{% set risk = comparison.risk_drift %}
+{% set policy = comparison.policy_drift %}
+{% set findings = comparison.findings_drift %}
+{% set sbom = comparison.sbom_drift %}
+
+<section class="card">
+  <div class="section-header">
+    <div>
+      <a class="back-link" href="/">&larr; Back to Dashboard</a>
+      <h1>Assessment Comparison &amp; Drift</h1>
+      <p class="muted">
+        Comparing Base (<code>{{ base.id[:8] }}</code>) against Target (<code>{{ target.id[:8] }}</code>).
+      </p>
+    </div>
+    <div class="actions">
+      <a
+        class="btn btn-secondary"
+        href="/compare?base={{ target.id }}&amp;target={{ base.id }}&amp;policy={{ policy_profile }}"
+      >Swap Base / Target</a>
+      <a
+        class="btn btn-secondary"
+        href="/compare/export/json?base={{ base.id }}&amp;target={{ target.id }}&amp;policy={{ policy_profile }}"
+      >Export JSON</a>
+      <a
+        class="btn btn-secondary"
+        href="/compare/export/markdown?base={{ base.id }}&amp;target={{ target.id }}&amp;policy={{ policy_profile }}"
+      >Export Markdown</a>
+    </div>
+  </div>
+
+  <div class="compare-policy-bar">
+    <span class="muted"><strong>Policy Gate Profile:</strong></span>
+    <nav class="policy-switcher" aria-label="Policy profile switcher">
+      {% for prof_key, prof_label in policy_profiles %}
+      <a
+        class="btn btn-secondary btn-sm{% if policy_profile == prof_key %} btn-active{% endif %}"
+        href="/compare?base={{ base.id }}&amp;target={{ target.id }}&amp;policy={{ prof_key }}"
+      >{{ prof_label }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+
+  <div class="compare-meta-grid">
+    <article class="compare-meta-card">
+      <div class="compare-meta-head">
+        <span class="badge badge-neutral">BASE</span>
+        <a href="/assessments/{{ base.id }}">View Base Detail &rarr;</a>
+      </div>
+      <h2>{{ base.owner }}/{{ base.repo_name }}</h2>
+      <p class="muted">
+        Ref: <code>{{ base.ref or 'default' }}</code> &middot;
+        Commit: <code>{{ base.commit_sha or 'unavailable' }}</code>
+      </p>
+      <p class="muted">
+        Created: {{ base.created_at }} &middot;
+        Score: <strong>{{ base.risk_score }}/100</strong>
+        <span class="badge badge-risk-{{ base.risk_level|lower }}">{{ base.risk_level }}</span>
+      </p>
+    </article>
+
+    <article class="compare-meta-card">
+      <div class="compare-meta-head">
+        <span class="badge badge-meta">TARGET</span>
+        <a href="/assessments/{{ target.id }}">View Target Detail &rarr;</a>
+      </div>
+      <h2>{{ target.owner }}/{{ target.repo_name }}</h2>
+      <p class="muted">
+        Ref: <code>{{ target.ref or 'default' }}</code> &middot;
+        Commit: <code>{{ target.commit_sha or 'unavailable' }}</code>
+      </p>
+      <p class="muted">
+        Created: {{ target.created_at }} &middot;
+        Score: <strong>{{ target.risk_score }}/100</strong>
+        <span class="badge badge-risk-{{ target.risk_level|lower }}">{{ target.risk_level }}</span>
+      </p>
+    </article>
+  </div>
+
+  {% if comparison.coverage_changed %}
+  <div class="alert alert-warn" role="alert">
+    <strong>Coverage Mismatch Warning:</strong> {{ comparison.coverage_warning }}
+  </div>
+  {% endif %}
+
+  <div class="summary-grid">
+    <div class="stat-box">
+      <span class="stat-label">Risk Score Delta</span>
+      <div class="score-line">
+        <strong class="stat-value">
+          {% if risk.score_delta > 0 %}+{{ risk.score_delta }}{% else %}{{ risk.score_delta }}{% endif %}
+        </strong>
+        <span class="badge badge-drift-{{ risk.direction }}">{{ risk.direction|upper }}</span>
+      </div>
+      <small class="muted">
+        {{ risk.base_score }}/100 ({{ risk.base_level }}) &rarr; {{ risk.target_score }}/100 ({{ risk.target_level }})
+      </small>
+    </div>
+
+    <div class="stat-box">
+      <span class="stat-label">Policy Gate ({{ policy.profile_label }})</span>
+      <div class="score-line">
+        <span class="badge badge-policy-{{ policy.base_verdict|lower }}">{{ policy.base_verdict }}</span>
+        <span>&rarr;</span>
+        <span class="badge badge-policy-{{ policy.target_verdict|lower }}">{{ policy.target_verdict }}</span>
+      </div>
+      <small class="muted">
+        {% if policy.verdict_changed %}Policy verdict changed{% else %}Policy verdict unchanged{% endif %}
+      </small>
+    </div>
+
+    <div class="stat-box">
+      <span class="stat-label">Findings Drift</span>
+      <div class="sev-breakdown">
+        <span class="badge badge-drift-worsened">+{{ findings.introduced_count }} Introduced</span>
+        <span class="badge badge-drift-improved">-{{ findings.resolved_count }} Resolved</span>
+        <span class="badge badge-neutral">={{ findings.persistent_count }} Persistent</span>
+      </div>
+      <small class="muted">
+        Base total: {{ base.total_findings }} &rarr; Target total: {{ target.total_findings }}
+      </small>
+    </div>
+
+    <div class="stat-box">
+      <span class="stat-label">SBOM Component Drift</span>
+      {% if sbom.available %}
+      <div class="sev-breakdown">
+        <span class="badge badge-meta">+{{ sbom.added_components|length }} Added</span>
+        <span class="badge badge-skipped">~{{ sbom.updated_components|length }} Updated</span>
+        <span class="badge badge-neutral">-{{ sbom.removed_components|length }} Removed</span>
+      </div>
+      <small class="muted">
+        {{ sbom.base_component_count }} &rarr; {{ sbom.target_component_count }} components
+      </small>
+      {% else %}
+      <span class="badge badge-skipped">Unavailable</span>
+      <small class="muted">SBOM missing on one or both runs</small>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if risk.domain_deltas %}
+  <details class="inline-details">
+    <summary>Domain Risk Deltas ({{ risk.domain_deltas|length }} domain(s))</summary>
+    <div class="details-body table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Security Domain</th>
+            <th>Base Risk</th>
+            <th>Target Risk</th>
+            <th>Delta</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for dom in risk.domain_deltas %}
+          <tr>
+            <td><strong>{{ dom.label }}</strong></td>
+            <td>{{ "%.1f"|format(dom.base_risk_pct) }}%</td>
+            <td>{{ "%.1f"|format(dom.target_risk_pct) }}%</td>
+            <td>
+              <code>{% if dom.delta_pct > 0 %}+{% endif %}{{ "%.1f"|format(dom.delta_pct) }}%</code>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Scanner Coverage Comparison</h2>
+  {% if not comparison.scanner_coverage %}
+    <p class="muted">No scanner execution records found in either assessment.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Scanner</th>
+            <th>Base Status</th>
+            <th>Target Status</th>
+            <th>Base Version</th>
+            <th>Target Version</th>
+            <th>Base Findings</th>
+            <th>Target Findings</th>
+            <th>Delta</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in comparison.scanner_coverage %}
+          <tr{% if row.coverage_mismatch %} class="row-coverage-mismatch"{% endif %}>
+            <td>
+              <strong>{{ row.scanner_name }}</strong>
+              {% if row.coverage_mismatch %}
+                <span class="badge badge-policy-warn">Coverage Changed</span>
+              {% endif %}
+            </td>
+            <td><span class="badge badge-{{ row.base_status|lower }}">{{ row.base_status }}</span></td>
+            <td><span class="badge badge-{{ row.target_status|lower }}">{{ row.target_status }}</span></td>
+            <td>{{ row.base_version or '-' }}</td>
+            <td>{{ row.target_version or '-' }}</td>
+            <td>{{ row.base_findings }}</td>
+            <td>{{ row.target_findings }}</td>
+            <td>
+              <code>{% if row.findings_delta > 0 %}+{{ row.findings_delta }}{% else %}{{ row.findings_delta }}{% endif %}</code>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="section-header">
+    <h2>Introduced Findings ({{ findings.introduced_count }})</h2>
+    <div class="sev-breakdown">
+      {% for sev in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] %}
+      <span class="badge badge-sev-{{ sev|lower }}">{{ sev }}: {{ findings.introduced_severity_counts.get(sev, 0) }}</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% if not findings.introduced %}
+    <p class="muted">No newly introduced findings detected in Target.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Severity</th>
+            <th>Scanner</th>
+            <th>Category</th>
+            <th>File / Line</th>
+            <th>Title &amp; Context</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in findings.introduced %}
+          <tr>
+            <td><span class="badge badge-sev-{{ f.severity|lower }}">{{ f.severity }}</span></td>
+            <td><code>{{ f.scanner }}</code></td>
+            <td>{{ f.category }}</td>
+            <td>
+              {% if f.file_path %}
+                <code>{{ f.file_path }}{% if f.line_number %}:{{ f.line_number }}{% endif %}</code>
+              {% else %}
+                <span class="muted">-</span>
+              {% endif %}
+            </td>
+            <td>
+              <div class="finding-title-row">
+                <strong>{{ f.title }}</strong>
+                {% if f.coverage_uncertain %}
+                  <span class="badge badge-policy-warn">Coverage Changed</span>
+                {% endif %}
+              </div>
+              {% if f.evidence %}<div class="evidence">{{ f.evidence }}</div>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="section-header">
+    <h2>Resolved Findings ({{ findings.resolved_count }})</h2>
+    <div class="sev-breakdown">
+      {% for sev in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] %}
+      <span class="badge badge-sev-{{ sev|lower }}">{{ sev }}: {{ findings.resolved_severity_counts.get(sev, 0) }}</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% if not findings.resolved %}
+    <p class="muted">No resolved findings detected between Base and Target.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Severity</th>
+            <th>Scanner</th>
+            <th>Category</th>
+            <th>File / Line</th>
+            <th>Title &amp; Context</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in findings.resolved %}
+          <tr>
+            <td><span class="badge badge-sev-{{ f.severity|lower }}">{{ f.severity }}</span></td>
+            <td><code>{{ f.scanner }}</code></td>
+            <td>{{ f.category }}</td>
+            <td>
+              {% if f.file_path %}
+                <code>{{ f.file_path }}{% if f.line_number %}:{{ f.line_number }}{% endif %}</code>
+              {% else %}
+                <span class="muted">-</span>
+              {% endif %}
+            </td>
+            <td>
+              <div class="finding-title-row">
+                <strong>{{ f.title }}</strong>
+                {% if f.coverage_uncertain %}
+                  <span class="badge badge-policy-warn">Coverage Changed</span>
+                {% endif %}
+              </div>
+              {% if f.evidence %}<div class="evidence">{{ f.evidence }}</div>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <details class="inline-details">
+    <summary>Persistent Findings ({{ findings.persistent_count }})</summary>
+    <div class="details-body">
+      {% if not findings.persistent %}
+        <p class="muted">No persistent findings matched across Base and Target.</p>
+      {% else %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Severity</th>
+                <th>Scanner</th>
+                <th>File / Line</th>
+                <th>Title</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for f in findings.persistent %}
+              <tr>
+                <td>
+                  <span class="badge badge-sev-{{ f.target_severity|lower }}">{{ f.target_severity }}</span>
+                  {% if f.severity_changed %}
+                    <span class="badge badge-meta">was {{ f.base_severity }}</span>
+                  {% endif %}
+                </td>
+                <td><code>{{ f.scanner }}</code></td>
+                <td>
+                  {% if f.file_path %}
+                    <code>{{ f.file_path }}{% if f.line_number %}:{{ f.line_number }}{% endif %}</code>
+                  {% else %}
+                    <span class="muted">-</span>
+                  {% endif %}
+                </td>
+                <td><strong>{{ f.title }}</strong></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </div>
+  </details>
+</section>
+
+<section class="card">
+  <h2>SBOM &amp; License Drift</h2>
+  {% if not sbom.available %}
+    <div class="alert alert-info" role="status">{{ sbom.reason }}</div>
+  {% else %}
+    {% set lic = sbom.license_changes %}
+    {% if lic.newly_introduced_copyleft %}
+    <div class="alert alert-warn" role="alert">
+      <strong>Newly Introduced Strong-Copyleft License(s):</strong>
+      {% for copyleft in lic.newly_introduced_copyleft %}
+        <code>{{ copyleft }}</code>{% if not loop.last %}, {% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="summary-grid">
+      <div class="stat-box">
+        <span class="stat-label">Added Components</span>
+        <strong class="stat-value">+{{ sbom.added_components|length }}</strong>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Updated Components</span>
+        <strong class="stat-value">~{{ sbom.updated_components|length }}</strong>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Removed Components</span>
+        <strong class="stat-value">-{{ sbom.removed_components|length }}</strong>
+      </div>
+    </div>
+
+    {% if sbom.added_components %}
+    <h3>Added Components</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Component</th>
+            <th>Type</th>
+            <th>Version</th>
+            <th>Licenses</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in sbom.added_components %}
+          <tr>
+            <td><strong>{{ c.name }}</strong></td>
+            <td><code>{{ c.type }}</code></td>
+            <td><code>{{ c.version }}</code></td>
+            <td>{{ c.licenses|join(', ') if c.licenses else '-' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if sbom.updated_components %}
+    <h3>Updated Components</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Component</th>
+            <th>Type</th>
+            <th>Base Version</th>
+            <th>Target Version</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in sbom.updated_components %}
+          <tr>
+            <td><strong>{{ c.name }}</strong></td>
+            <td><code>{{ c.type }}</code></td>
+            <td><code>{{ c.base_version }}</code></td>
+            <td><code>{{ c.target_version }}</code></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if sbom.removed_components %}
+    <h3>Removed Components</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Component</th>
+            <th>Type</th>
+            <th>Previous Version</th>
+            <th>Licenses</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in sbom.removed_components %}
+          <tr>
+            <td><strong>{{ c.name }}</strong></td>
+            <td><code>{{ c.type }}</code></td>
+            <td><code>{{ c.version }}</code></td>
+            <td>{{ c.licenses|join(', ') if c.licenses else '-' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if lic.license_deltas %}
+    <h3>License Deltas</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>License</th>
+            <th>Base Count</th>
+            <th>Target Count</th>
+            <th>Delta</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in lic.license_deltas %}
+          <tr>
+            <td>
+              <code>{{ row.license }}</code>
+              {% if row.license in lic.newly_introduced_copyleft %}
+                <span class="badge badge-policy-warn">New Strong Copyleft</span>
+              {% endif %}
+            </td>
+            <td>{{ row.base_count }}</td>
+            <td>{{ row.target_count }}</td>
+            <td><code>{% if row.delta > 0 %}+{{ row.delta }}{% else %}{{ row.delta }}{% endif %}</code></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif not sbom.added_components and not sbom.updated_components and not sbom.removed_components %}
+    <p class="muted">No component or license changes detected between Base and Target SBOMs.</p>
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

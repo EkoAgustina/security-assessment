@@ -9,6 +9,7 @@ from pathlib import Path
 
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 8000
+VALID_POLICY_PROFILES = frozenset({"standard", "strict", "advisory"})
 
 
 def default_data_dir() -> Path:
@@ -51,6 +52,7 @@ class AppSettings:
     max_report_bytes: int = 32 * 1024 * 1024
     bind_host: str = DEFAULT_BIND_HOST
     bind_port: int = DEFAULT_BIND_PORT
+    default_policy: str = "standard"
     github_token: str | None = field(default=None, repr=False)
     start_worker: bool = True
 
@@ -105,6 +107,8 @@ class AppSettings:
         env_data_dir = os.environ.get("OSS_ASSESS_DATA_DIR", "").strip()
         data_dir = Path(env_data_dir) if env_data_dir else default_data_dir()
         raw_token = os.environ.get("GITHUB_TOKEN", "").strip()
+        raw_policy = os.environ.get("OSS_ASSESS_DEFAULT_POLICY", "").strip().lower()
+        default_policy = raw_policy if raw_policy in VALID_POLICY_PROFILES else "standard"
         return cls(
             data_dir=data_dir,
             clone_timeout_seconds=_parse_int_env("OSS_ASSESS_CLONE_TIMEOUT_SECONDS", 120, 10, 600),
@@ -117,5 +121,6 @@ class AppSettings:
             max_report_bytes=_parse_int_env(
                 "OSS_ASSESS_MAX_REPORT_BYTES", 32 * 1024 * 1024, 65536, 128 * 1024 * 1024
             ),
+            default_policy=default_policy,
             github_token=raw_token or None,
         )

@@ -148,6 +148,13 @@
     <h2>Assessment History</h2>
     {% if assessments %}
     <div class="history-toolbar">
+      <button
+        id="btn-compare-selected"
+        type="button"
+        class="btn btn-secondary btn-sm"
+        disabled
+        title="Select exactly 2 completed assessments to compare"
+      >Compare Selected</button>
       <form id="bulk-delete-form" method="post" action="/assessments/bulk-delete" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button
@@ -211,6 +218,8 @@
                 class="history-checkbox"
                 name="assessment_ids"
                 value="{{ item.id }}"
+                data-status="{{ item.status }}"
+                data-created-at="{{ item.created_at }}"
                 form="bulk-delete-form"
                 aria-label="Select {{ item.owner }}/{{ item.repo_name }}"
                 {% if is_active %}disabled{% endif %}

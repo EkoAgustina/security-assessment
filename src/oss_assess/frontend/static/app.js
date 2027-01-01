@@ -282,6 +282,7 @@
 
     var selectAllBox = document.getElementById("select-all-history");
     var rowBoxes = Array.prototype.slice.call(document.querySelectorAll(".history-checkbox"));
+    var compareBtn = document.getElementById("btn-compare-selected");
     var bulkBtn = document.getElementById("btn-delete-selected");
     var bulkForm = document.getElementById("bulk-delete-form");
 
@@ -297,15 +298,59 @@
 
     function syncBulkState() {
       var enabled = enabledRowBoxes();
-      var checkedCount = enabled.filter(function (box) {
+      var checkedBoxes = enabled.filter(function (box) {
         return box.checked;
-      }).length;
+      });
+      var checkedCount = checkedBoxes.length;
       bulkBtn.disabled = checkedCount === 0;
       bulkBtn.textContent = "Delete Selected (" + checkedCount + ")";
+      if (compareBtn) {
+        var doneCount = checkedBoxes.filter(function (box) {
+          return box.getAttribute("data-status") === "DONE";
+        }).length;
+        compareBtn.disabled = !(checkedCount === 2 && doneCount === 2);
+      }
       if (selectAllBox) {
         selectAllBox.checked = enabled.length > 0 && checkedCount === enabled.length;
         selectAllBox.indeterminate = checkedCount > 0 && checkedCount < enabled.length;
       }
+    }
+
+    if (compareBtn) {
+      compareBtn.addEventListener("click", function () {
+        var checkedBoxes = enabledRowBoxes().filter(function (box) {
+          return box.checked;
+        });
+        if (checkedBoxes.length !== 2) {
+          return;
+        }
+        var pair = checkedBoxes.map(function (box, idx) {
+          return {
+            id: box.value,
+            status: box.getAttribute("data-status") || "",
+            createdAt: box.getAttribute("data-created-at") || "",
+            domIndex: idx
+          };
+        });
+        if (pair[0].status !== "DONE" || pair[1].status !== "DONE") {
+          return;
+        }
+        pair.sort(function (a, b) {
+          if (a.createdAt < b.createdAt) {
+            return -1;
+          }
+          if (a.createdAt > b.createdAt) {
+            return 1;
+          }
+          return a.domIndex - b.domIndex;
+        });
+        window.location.assign(
+          "/compare?base=" +
+            encodeURIComponent(pair[0].id) +
+            "&target=" +
+            encodeURIComponent(pair[1].id)
+        );
+      });
     }
 
     if (selectAllBox) {
@@ -410,7 +455,7 @@
     }
 
     var activeQuickFilter = "all";
-    var pageLimit = 50;
+    var pageLimit = 20;
 
     function syncQuickChipStyles() {
       quickChips.forEach(function (chip) {
@@ -501,7 +546,7 @@
         if (matched.length > pageLimit) {
           showMoreBtn.hidden = false;
           showMoreBtn.textContent =
-            "Show 50 more (" + (matched.length - pageLimit) + " remaining)";
+            "Show 20 more (" + (matched.length - pageLimit) + " remaining)";
         } else {
           showMoreBtn.hidden = true;
         }
@@ -536,7 +581,7 @@
           scannerSelect.value = "";
         }
         syncQuickChipStyles();
-        pageLimit = 50;
+        pageLimit = 20;
         applyFilter();
       });
     });
@@ -547,7 +592,7 @@
           activeQuickFilter = "all";
           syncQuickChipStyles();
         }
-        pageLimit = 50;
+        pageLimit = 20;
         applyFilter();
       });
     }
@@ -563,13 +608,13 @@
           activeQuickFilter = "all";
           syncQuickChipStyles();
         }
-        pageLimit = 50;
+        pageLimit = 20;
         applyFilter();
       });
     }
     if (queryInput) {
       queryInput.addEventListener("input", function () {
-        pageLimit = 50;
+        pageLimit = 20;
         applyFilter();
       });
     }
@@ -578,7 +623,7 @@
     }
     if (showMoreBtn) {
       showMoreBtn.addEventListener("click", function () {
-        pageLimit += 50;
+        pageLimit += 20;
         applyFilter();
       });
     }

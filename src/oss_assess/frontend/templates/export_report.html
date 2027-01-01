@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security Assessment Report — {{ assessment.owner }}/{{ assessment.repo_name }}</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --text: #18202c;
+      --muted: #526071;
+      --border: #d7e0ea;
+      --pass-bg: #e6f5ec;
+      --pass-fg: #146338;
+      --warn-bg: #fff5df;
+      --warn-fg: #875500;
+      --err-bg: #fdeaea;
+      --err-fg: #8f1d1d;
+      --info-bg: #e8f1fb;
+      --info-fg: #1b4d82;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 40px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      font-size: 14px;
+    }
+    .report-wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 18px 22px;
+      break-inside: avoid;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.45rem; }
+    h2 { margin: 0 0 10px; font-size: 1.12rem; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    h3 { margin: 12px 0 6px; font-size: 0.96rem; }
+    p { margin: 6px 0; }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      background: #f1f4f8;
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px 16px;
+      margin-top: 10px;
+      font-size: 0.9rem;
+    }
+    .banner {
+      border-radius: 8px;
+      padding: 12px 16px;
+      border: 1px solid var(--border);
+      margin-bottom: 12px;
+    }
+    .banner-pass, .banner-none { background: var(--pass-bg); color: var(--pass-fg); border-color: #b7e4c7; }
+    .banner-warn, .banner-medium, .banner-low, .banner-incomplete { background: var(--warn-bg); color: var(--warn-fg); border-color: #f0d79c; }
+    .banner-fail, .banner-high, .banner-critical { background: var(--err-bg); color: var(--err-fg); border-color: #f5c2c2; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge-pass, .badge-done, .badge-none { background: var(--pass-bg); color: var(--pass-fg); }
+    .badge-warn, .badge-skipped, .badge-findings, .badge-medium, .badge-low, .badge-incomplete { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge-fail, .badge-error, .badge-timeout, .badge-high, .badge-critical { background: var(--err-bg); color: var(--err-fg); }
+    .badge-info, .badge-neutral, .badge-not_selected { background: #edf1f6; color: #3a4659; }
+    .stat-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin: 10px 0 14px;
+    }
+    .stat-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #fafcfe;
+    }
+    .stat-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); display: block; }
+    .stat-value { font-size: 1.35rem; font-weight: 700; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      margin-top: 8px;
+    }
+    th, td {
+      text-align: left;
+      padding: 7px 9px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      word-break: break-word;
+    }
+    th {
+      background: #f3f6fa;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+    }
+    .kf-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 12px;
+      margin: 10px 0;
+    }
+    .kf-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 14px;
+      background: #fafcfe;
+      break-inside: avoid;
+    }
+    .kf-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    dl { margin: 0; }
+    dt { font-weight: 700; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; margin-top: 6px; color: var(--text); }
+    dd { margin: 2px 0 0; color: var(--muted); font-size: 0.88rem; }
+    ul { margin: 6px 0 0; padding-left: 18px; }
+    li { margin-bottom: 4px; }
+    .evidence {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      padding: 4px 6px;
+      border-radius: 4px;
+      margin-top: 4px;
+    }
+    .report-footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.82rem;
+      padding-top: 8px;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; font-size: 11pt; }
+      .card { border: 1px solid #cccccc; box-shadow: none; }
+      table { page-break-inside: auto; }
+      tr { page-break-inside: avoid; page-break-after: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="report-wrap">
+    <section class="card">
+      <h1>OSS Security Assessment Report</h1>
+      <p class="muted">Self-contained static security assessment executive report &middot; Target repository code was never executed.</p>
+      <div class="meta-grid">
+        <div><strong>Repository:</strong> <code>{{ assessment.owner }}/{{ assessment.repo_name }}</code></div>
+        <div><strong>URL:</strong> <code>{{ assessment.display_url }}</code></div>
+        <div><strong>Ref / Tag:</strong> <code>{{ assessment.ref or 'default' }}</code></div>
+        {% if assessment.base_ref %}
+        <div><strong>Base Ref (Diff):</strong> <code>{{ assessment.base_ref }}</code></div>
+        {% endif %}
+        <div><strong>Commit SHA:</strong> <code>{{ (assessment.repo_profile or {}).get('commit_sha') or 'unavailable' }}</code></div>
+        <div><strong>Assessment ID:</strong> <code>{{ assessment.id }}</code></div>
+        <div><strong>Completed:</strong> {{ assessment.finished_at or assessment.created_at }}</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Policy Gate Verdict</h2>
+      <div class="banner banner-{{ policy.verdict|lower }}">
+        <div>
+          <span class="badge badge-{{ policy.verdict|lower }}">{{ policy.verdict }}</span>
+          <strong>Profile: {{ policy.profile_label }}</strong>
+        </div>
+        <p>{{ policy.summary }}</p>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Rule</th>
+            <th>Status</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for rule in policy.rules %}
+          <tr>
+            <td><strong>{{ rule.label }}</strong></td>
+            <td><span class="badge badge-{{ rule.status|lower }}">{{ rule.status }}</span></td>
+            <td>{{ rule.detail }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Risk Score Summary &amp; Multi-Domain Breakdown</h2>
+      <div class="banner banner-{{ assessment.risk_level|lower }}">
+        <strong>{{ assessment.verdict_label }}</strong>
+        {% if assessment.summary_note %}<p>{{ assessment.summary_note }}</p>{% endif %}
+      </div>
+      <div class="stat-row">
+        <div class="stat-box">
+          <span class="stat-label">Risk Score</span>
+          <span class="stat-value">{{ assessment.risk_score }}/100</span>
+          <span class="badge badge-{{ assessment.risk_level|lower }}">{{ assessment.risk_level }}</span>
+          {% if assessment.is_partial_score %}<span class="badge badge-warn">Partial</span>{% endif %}
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Total Findings</span>
+          <span class="stat-value">{{ assessment.total_findings }}</span>
+          <div class="muted">
+            CRIT {{ (assessment.severity_counts or {}).get('CRITICAL', 0) }} &middot;
+            HIGH {{ (assessment.severity_counts or {}).get('HIGH', 0) }} &middot;
+            MED {{ (assessment.severity_counts or {}).get('MEDIUM', 0) }} &middot;
+            LOW {{ (assessment.severity_counts or {}).get('LOW', 0) }} &middot;
+            INFO {{ (assessment.severity_counts or {}).get('INFO', 0) }}
+          </div>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Coverage</span>
+          <span class="stat-value">{% if assessment.coverage_complete %}Full{% else %}Partial{% endif %}</span>
+          <div class="muted">Multi-Domain Probabilistic Risk Model (CVSS v3.1 + Noisy-OR)</div>
+        </div>
+      </div>
+
+      {% if assessment.score_breakdown %}
+      <table>
+        {% if assessment.score_breakdown[0].domain_risk_pct is defined and assessment.score_breakdown[0].domain_risk_pct is not none %}
+        <thead>
+          <tr>
+            <th>Security Domain</th>
+            <th>Findings</th>
+            <th>Top Severity</th>
+            <th>Peak Risk</th>
+            <th>Domain Risk</th>
+            <th>Ceiling</th>
+            <th>Confidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in assessment.score_breakdown %}
+          <tr>
+            <td><strong>{{ row.label or row.severity }}</strong></td>
+            <td>{{ row.count }}</td>
+            <td><span class="badge badge-{{ (row.top_severity or 'info')|lower }}">{{ row.top_severity or '-' }}</span></td>
+            <td>{{ row.peak_risk_pct }}%</td>
+            <td><strong>{{ row.domain_risk_pct }}%</strong></td>
+            <td>{{ row.ceiling_pct }}%</td>
+            <td>{{ row.confidence_range }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        {% else %}
+        <thead>
+          <tr>
+            <th>Category</th>
+            <th>Count</th>
+            <th>Weight</th>
+            <th>Points</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in assessment.score_breakdown %}
+          <tr>
+            <td><strong>{{ row.severity }}</strong></td>
+            <td>{{ row.count }}</td>
+            <td>{{ row.weight }}</td>
+            <td><strong>{{ row.points }}</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        {% endif %}
+      </table>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Executive Summary</h2>
+      <p><strong>{{ executive_summary.headline }}</strong></p>
+      <p>{{ executive_summary.overview }}</p>
+
+      <h3>Key Findings</h3>
+      <div class="kf-grid">
+        {% for kf in executive_summary.key_findings %}
+        <div class="kf-card">
+          <div class="kf-head">
+            <strong>{{ kf.domain }}</strong>
+            <span class="badge badge-{{ kf.severity_badge|lower }}">{{ kf.severity_badge }}</span>
+          </div>
+          <dl>
+            <dt>What Was Found</dt>
+            <dd>{{ kf.what_found }}</dd>
+            <dt>Significance</dt>
+            <dd>{{ kf.significance }}</dd>
+            <dt>Potential Impact</dt>
+            <dd>{{ kf.potential_impact }}</dd>
+            <dt>Why It Matters</dt>
+            <dd>{{ kf.why_it_matters }}</dd>
+          </dl>
+        </div>
+        {% endfor %}
+      </div>
+
+      <h3>Recommended Actions</h3>
+      <ul>
+        {% for item in executive_summary.recommended_actions %}
+        <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+
+      <h3>Assessment Limitations</h3>
+      <ul>
+        {% for item in executive_summary.limitations %}
+        <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+    </section>
+
+    {% set sbom = (assessment.repo_profile or {}).get('sbom_summary') or {} %}
+    {% if sbom.get('component_count') is not none %}
+    <section class="card">
+      <h2>Software Bill of Materials (SBOM) &amp; Licenses</h2>
+      <div class="stat-row">
+        <div class="stat-box">
+          <span class="stat-label">Format</span>
+          <span class="stat-value">{{ sbom.get('bom_format', 'CycloneDX') }}</span>
+          <div class="muted">{{ sbom.get('spec_version') or '' }}</div>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Components</span>
+          <span class="stat-value">{{ sbom.get('component_count', 0) }}</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Ecosystems</span>
+          <div>
+            {% for eco, cnt in (sbom.get('ecosystem_counts') or {}).items() %}
+              <span class="badge badge-info">{{ eco }}: {{ cnt }}</span>
+            {% else %}
+              <span class="muted">None detected</span>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Top Licenses</span>
+          <div>
+            {% for lic, cnt in (sbom.get('license_counts') or {}).items() %}
+              {% if loop.index <= 8 %}
+              <span class="badge badge-neutral">{{ lic }}: {{ cnt }}</span>
+              {% endif %}
+            {% else %}
+              <span class="muted">None detected</span>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <h2>Scanner Execution Matrix</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Scanner</th>
+            <th>Phase</th>
+            <th>Status</th>
+            <th>Version</th>
+            <th>Findings</th>
+            <th>Duration (ms)</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for run in assessment.scanner_runs or [] %}
+          <tr>
+            <td><strong>{{ run.scanner_name }}</strong></td>
+            <td><code>{{ run.phase }}</code></td>
+            <td><span class="badge badge-{{ run.status|lower }}">{{ run.status }}</span></td>
+            <td>{{ run.binary_version or '-' }}</td>
+            <td>{{ run.finding_count }}</td>
+            <td>{{ run.duration_ms }}</td>
+            <td class="muted">{{ run.reason or '-' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Prioritized Security Findings</h2>
+      {% if not assessment.findings %}
+        <p class="muted">
+          {% if assessment.coverage_complete %}
+            No findings were reported by any executed scanner.
+          {% else %}
+            No findings recorded, but scanner coverage is incomplete (never treat as CLEAN).
+          {% endif %}
+        </p>
+      {% else %}
+      <table>
+        <thead>
+          <tr>
+            <th>Severity</th>
+            <th>Scanner</th>
+            <th>Title &amp; Evidence</th>
+            <th>Location</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in assessment.findings %}
+          {% set meta = f.metadata or {} %}
+          <tr>
+            <td><span class="badge badge-{{ f.severity|lower }}">{{ f.severity }}</span></td>
+            <td><code>{{ f.scanner }}</code></td>
+            <td>
+              <strong>{{ f.title }}</strong>
+              {% if f.description and not f.title.endswith(f.description) %}
+                <div class="muted">{{ f.description }}</div>
+              {% endif %}
+              {% if f.evidence %}
+                <div class="evidence">{{ f.evidence }}</div>
+              {% endif %}
+              {% if meta.get('fixed_version') %}
+                <div class="muted">Fixed version: <code>{{ meta.get('fixed_version') }}</code></div>
+              {% elif meta.get('resolution') %}
+                <div class="muted">Remediation: {{ meta.get('resolution') }}</div>
+              {% endif %}
+            </td>
+            <td>
+              {% if f.file_path %}
+                <code>{{ f.file_path }}{% if f.line_number %}:{{ f.line_number }}{% endif %}</code>
+              {% else %}
+                <span class="muted">-</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </section>
+
+    <footer class="report-footer">
+      Generated locally by OSS Security Assessment &middot; Failed, skipped, or unselected scanners are never treated as CLEAN.
+    </footer>
+  </div>
+</body>
+</html>
