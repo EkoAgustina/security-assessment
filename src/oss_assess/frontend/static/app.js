@@ -5,23 +5,35 @@
     "clone",
     "inspect",
     "scorecard",
+    "provenance",
     "osv-scanner",
+    "syft",
+    "grype",
     "gitleaks",
     "zizmor",
     "actionlint",
+    "trivy",
     "opengrep",
     "malcontent",
+    "malcontent-diff",
+    "guarddog",
     "finalize"
   ];
 
   var SCANNER_STEPS = {
     scorecard: true,
+    provenance: true,
     "osv-scanner": true,
+    syft: true,
+    grype: true,
     gitleaks: true,
     zizmor: true,
     actionlint: true,
+    trivy: true,
     opengrep: true,
-    malcontent: true
+    malcontent: true,
+    "malcontent-diff": true,
+    guarddog: true
   };
 
   function detectStepIndex(stageText) {
@@ -418,10 +430,18 @@
         return rowScanner === "zizmor" || rowScanner === "actionlint";
       }
       if (activeQuickFilter === "deps") {
-        return rowScanner === "osv-scanner";
+        return rowScanner === "osv-scanner" || rowScanner === "grype";
+      }
+      if (activeQuickFilter === "iac") {
+        return rowScanner === "trivy";
       }
       if (activeQuickFilter === "code") {
-        return rowScanner === "opengrep" || rowScanner === "malcontent";
+        return (
+          rowScanner === "opengrep" ||
+          rowScanner === "malcontent" ||
+          rowScanner === "malcontent-diff" ||
+          rowScanner === "guarddog"
+        );
       }
       return true;
     }
@@ -509,6 +529,7 @@
           (activeQuickFilter === "secrets" ||
             activeQuickFilter === "ci" ||
             activeQuickFilter === "deps" ||
+            activeQuickFilter === "iac" ||
             activeQuickFilter === "code") &&
           scannerSelect
         ) {
@@ -536,6 +557,7 @@
           activeQuickFilter === "secrets" ||
           activeQuickFilter === "ci" ||
           activeQuickFilter === "deps" ||
+          activeQuickFilter === "iac" ||
           activeQuickFilter === "code"
         ) {
           activeQuickFilter = "all";

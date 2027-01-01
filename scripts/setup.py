@@ -51,7 +51,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-osv-db",
         action="store_true",
-        help="Lewati seed database offline OSV-Scanner saat setup.",
+        help="Skip offline OSV-Scanner database seeding during setup.",
+    )
+    parser.add_argument(
+        "--skip-grype-db",
+        action="store_true",
+        help="Skip offline Grype vulnerability database seeding during setup.",
     )
     parser.add_argument(
         "--force",
@@ -72,6 +77,8 @@ def _collect_bootstrap_flags(args: argparse.Namespace) -> list[str]:
         flags.append("--with-scorecard")
     if args.skip_osv_db:
         flags.append("--skip-osv-db")
+    if args.skip_grype_db:
+        flags.append("--skip-grype-db")
     if args.force:
         flags.append("--force")
     if args.dry_run:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import urllib.error
 import urllib.request
@@ -158,16 +159,47 @@ def fetch_github_metadata(
     return metadata, "OK", "Public GitHub metadata fetched successfully."
 
 
+MAX_IAC_FILES_RECORDED = 50
+YAML_PEEK_BYTES = 2048
+_COMPOSE_NAME_RE = re.compile(r"^(?:docker[-]compose.*|compose)\.ya?ml$", re.IGNORECASE)
+_K8S_APIVERSION_RE = re.compile(r"(?m)^\s*apiVersion\s*:\s*\S+")
+_K8S_KIND_RE = re.compile(r"(?m)^\s*kind\s*:\s*\S+")
+
+
+def _is_iac_file(rel_path: str, filename: str, full_path: Path) -> bool:
+    """Detect IaC/container configuration files safely without executing repository code."""
+    lower_name = filename.lower()
+    if lower_name == "dockerfile" or lower_name.startswith("dockerfile."):
+        return True
+    if lower_name.endswith(".dockerfile"):
+        return True
+    if _COMPOSE_NAME_RE.fullmatch(filename):
+        return True
+    if lower_name.endswith((".tf", ".tfvars")):
+        return True
+    if filename == "Chart.yaml":
+        return True
+    if lower_name.endswith((".yml", ".yaml")) and not rel_path.startswith(".github/workflows/"):
+        try:
+            with full_path.open("rb") as fh:
+                head = fh.read(YAML_PEEK_BYTES).decode("utf-8", errors="ignore")
+        except OSError:
+            return False
+        if _K8S_APIVERSION_RE.search(head) and _K8S_KIND_RE.search(head):
+            return True
+    return False
+
+
 def inspect_repository(repo_dir: Path, *, max_files_scanned: int = 50000) -> RepoProfile:
-    """Deteksi keberadaan .github/workflows dan ekosistem tanpa mengeksekusi kode target."""
+    """Detect ecosystems, workflows, and IaC files without executing target code."""
     resolved_root = repo_dir.resolve()
     ecosystems: set[str] = set()
     workflow_files: list[str] = []
+    iac_files: list[str] = []
     file_count = 0
 
     for current_dir, dirnames, filenames in os_walk_safe(resolved_root):
-        if ".git" in dirnames:
-            dirnames.remove(".git")
+        dirnames[:] = [d for d in dirnames if d not in {".git", "node_modules"}]
         current_path = Path(current_dir)
         for filename in filenames:
             file_count += 1
@@ -176,17 +208,23 @@ def inspect_repository(repo_dir: Path, *, max_files_scanned: int = 50000) -> Rep
             ecosystem = LOCKFILE_ECOSYSTEMS.get(filename)
             if ecosystem:
                 ecosystems.add(ecosystem)
-            rel_path = (current_path / filename).relative_to(resolved_root).as_posix()
+            full_path = current_path / filename
+            rel_path = full_path.relative_to(resolved_root).as_posix()
             if rel_path.startswith(".github/workflows/") and rel_path.endswith((".yml", ".yaml")):
                 workflow_files.append(rel_path)
+            elif _is_iac_file(rel_path, filename, full_path):
+                iac_files.append(rel_path)
         if file_count > max_files_scanned:
             break
 
     workflow_files.sort()
+    iac_files.sort()
     return RepoProfile(
         has_git_dir=(resolved_root / ".git").is_dir(),
         has_github_workflows=bool(workflow_files),
         workflow_files=workflow_files,
+        has_iac_files=bool(iac_files),
+        iac_files=iac_files[:MAX_IAC_FILES_RECORDED],
         detected_ecosystems=sorted(ecosystems),
         file_count=min(file_count, max_files_scanned),
     )

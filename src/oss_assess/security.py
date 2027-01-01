@@ -57,8 +57,12 @@ def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
-def validate_github_url(raw_url: str, raw_ref: str | None = None) -> ParsedRepo:
-    """Strictly validate GitHub repository URL and optional ref/tag."""
+def validate_github_url(
+    raw_url: str,
+    raw_ref: str | None = None,
+    raw_base_ref: str | None = None,
+) -> ParsedRepo:
+    """Strictly validate GitHub repository URL and optional ref/base_ref."""
     if not isinstance(raw_url, str):
         raise SecurityError("Repository URL must be text.")
     if _has_control_chars(raw_url):
@@ -103,6 +107,7 @@ def validate_github_url(raw_url: str, raw_ref: str | None = None) -> ParsedRepo:
         raise SecurityError("Invalid repository owner name.")
 
     ref = validate_git_ref(raw_ref)
+    base_ref = validate_git_ref(raw_base_ref)
     display_url = f"https://github.com/{owner}/{repo}"
     clone_url = f"{display_url}.git"
     return ParsedRepo(
@@ -111,6 +116,7 @@ def validate_github_url(raw_url: str, raw_ref: str | None = None) -> ParsedRepo:
         clone_url=clone_url,
         display_url=display_url,
         ref=ref,
+        base_ref=base_ref,
     )
 
 

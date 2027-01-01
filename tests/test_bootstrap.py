@@ -109,7 +109,7 @@ def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
         ("windows", "amd64"),
         ("windows", "arm64"),
     }
-    expected_opengrep_platforms = expected_all_platforms - {("windows", "arm64")}
+    expected_no_win_arm64 = expected_all_platforms - {("windows", "arm64")}
 
     assert bootstrap.MAX_DOWNLOAD_BYTES == 250 * 1024 * 1024
     assert bootstrap.MAX_BINARY_BYTES == 250 * 1024 * 1024
@@ -118,23 +118,38 @@ def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
         "osv-scanner",
         "gitleaks",
         "actionlint",
+        "trivy",
+        "syft",
+        "grype",
         "opengrep",
+        "gh",
+        "cosign",
         "scorecard",
     }
 
     total_entries = 0
     for tool_name, platform_map in bootstrap.RELEASE_CATALOG.items():
         expected = (
-            expected_opengrep_platforms if tool_name == "opengrep" else expected_all_platforms
+            expected_no_win_arm64
+            if tool_name in {"trivy", "grype", "opengrep", "cosign"}
+            else expected_all_platforms
         )
-        assert set(platform_map) == expected, f"Platform tidak lengkap untuk {tool_name}"
+        assert set(platform_map) == expected, f"Platform incomplete for {tool_name}"
         for asset in platform_map.values():
             total_entries += 1
-            assert HEX_64_RE.fullmatch(asset.sha256), f"SHA-256 tidak valid: {asset.asset_name}"
-            assert asset.url.startswith("https://github.com/"), f"URL tidak valid: {asset.url}"
+            assert HEX_64_RE.fullmatch(asset.sha256), f"Invalid SHA-256: {asset.asset_name}"
+            assert asset.url.startswith("https://github.com/"), f"Invalid URL: {asset.url}"
             assert bootstrap.validate_download_url(asset.url) == asset.url
 
-    assert total_entries == 29
+    assert total_entries == 56
+    trivy_asset = bootstrap.RELEASE_CATALOG["trivy"][("darwin", "arm64")]
+    assert trivy_asset.version == "v0.77.0"
+    assert trivy_asset.version != "v0.69.4"
+    assert bootstrap.RELEASE_CATALOG["syft"][("windows", "arm64")].version == "v1.58.0"
+    assert bootstrap.RELEASE_CATALOG["grype"][("darwin", "arm64")].version == "v0.124.0"
+    assert bootstrap.RELEASE_CATALOG["gh"][("windows", "arm64")].version == "v2.108.0"
+    assert bootstrap.RELEASE_CATALOG["cosign"][("darwin", "arm64")].version == "v3.1.7"
+
     win_og = bootstrap.RELEASE_CATALOG["opengrep"][("windows", "amd64")]
     assert win_og.target_name == "opengrep.exe"
     assert win_og.companion_files == (
@@ -411,7 +426,18 @@ def test_bootstrap_dry_run_creates_no_files_and_calls_no_network(tmp_path: Path)
         osv_db_downloader=fail_if_called,
     )
     assert not data_dir.exists()
-    assert set(result["tools"]) == {"osv-scanner", "gitleaks", "actionlint", "opengrep"}
+    assert set(result["tools"]) == {
+        "osv-scanner",
+        "gitleaks",
+        "actionlint",
+        "trivy",
+        "syft",
+        "grype",
+        "opengrep",
+        "gh",
+        "cosign",
+    }
+    assert result["grype_db"] == "would-seed"
 
 
 def test_opengrep_zip_companion_files_missing_dll_and_cumulative_limit(tmp_path: Path) -> None:
@@ -504,7 +530,7 @@ def test_opengrep_zip_companion_files_missing_dll_and_cumulative_limit(tmp_path:
 
 def test_bootstrap_windows_arm64_skips_missing_opengrep(tmp_path: Path, capsys) -> None:
     assets = bootstrap.select_assets("windows", "arm64", with_scorecard=False)
-    assert [a.tool for a in assets] == ["osv-scanner", "gitleaks", "actionlint"]
+    assert [a.tool for a in assets] == ["osv-scanner", "gitleaks", "actionlint", "syft", "gh"]
 
     settings = AppSettings(data_dir=tmp_path / "win-arm64", start_worker=False)
     res = bootstrap.run_bootstrap(
@@ -514,9 +540,149 @@ def test_bootstrap_windows_arm64_skips_missing_opengrep(tmp_path: Path, capsys) 
         machine="ARM64",
     )
     captured = capsys.readouterr()
-    assert res["tools"]["opengrep"] == "unavailable"
-    assert "opengrep" in captured.out
+    for missing_tool in ("trivy", "grype", "opengrep", "cosign"):
+        assert res["tools"][missing_tool] == "unavailable"
+        assert missing_tool in captured.out
+    assert res["grype_db"] == "unavailable"
     assert "windows/arm64" in captured.out
+
+
+def test_gh_nested_bin_extraction_for_zip_and_tar_gz(tmp_path: Path) -> None:
+    bin_dir_zip = tmp_path / "bin-zip"
+    gh_zip_bytes = _make_zip_bytes(
+        [
+            ("gh_2.108.0_macOS_arm64/share/doc/gh", b"doc-not-binary", 0o100644),
+            ("gh_2.108.0_macOS_arm64/bin/gh", b"MACHO-gh-binary", 0o100755),
+        ]
+    )
+    gh_zip_asset = bootstrap.ToolAsset(
+        tool="gh",
+        version="v2.108.0",
+        repo="cli/cli",
+        asset_name="gh_2.108.0_macOS_arm64.zip",
+        sha256=_sha256_bytes(gh_zip_bytes),
+        archive_format="zip",
+        target_name="gh",
+    )
+    assert (
+        bootstrap.install_tool_asset(
+            gh_zip_asset,
+            bin_dir_zip,
+            os_name="darwin",
+            downloader=lambda _u, d: (d.write_bytes(gh_zip_bytes), _sha256_bytes(gh_zip_bytes))[1],
+        )
+        == "installed"
+    )
+    assert (bin_dir_zip / "gh").read_bytes() == b"MACHO-gh-binary"
+
+    bin_dir_tar = tmp_path / "bin-tar"
+    gh_tar_bytes = _make_tar_gz_bytes(
+        [
+            ("gh_2.108.0_linux_arm64/share/man/gh", b"man-not-binary", "file"),
+            ("gh_2.108.0_linux_arm64/bin/gh", b"ELF-gh-binary", "file"),
+        ]
+    )
+    gh_tar_asset = bootstrap.ToolAsset(
+        tool="gh",
+        version="v2.108.0",
+        repo="cli/cli",
+        asset_name="gh_2.108.0_linux_arm64.tar.gz",
+        sha256=_sha256_bytes(gh_tar_bytes),
+        archive_format="tar.gz",
+        target_name="gh",
+    )
+    assert (
+        bootstrap.install_tool_asset(
+            gh_tar_asset,
+            bin_dir_tar,
+            os_name="linux",
+            downloader=lambda _u, d: (d.write_bytes(gh_tar_bytes), _sha256_bytes(gh_tar_bytes))[1],
+        )
+        == "installed"
+    )
+    assert (bin_dir_tar / "gh").read_bytes() == b"ELF-gh-binary"
+
+
+def test_bootstrap_grype_offline_db_seeding_and_skip_when_present(
+    monkeypatch, tmp_path: Path
+) -> None:
+    settings = AppSettings(
+        data_dir=tmp_path / "grype-data",
+        github_token="ghp_SHOULD_NEVER_BE_SENT_12345",
+        start_worker=False,
+    )
+    assert bootstrap.has_grype_offline_db(settings.grype_db_dir) is False
+
+    # Verify download_grype_offline_db passes sanitized env without GITHUB_TOKEN
+    recorded_calls: list[tuple[list[str], dict[str, str]]] = []
+
+    class FakeRunner:
+        def run(self, args, *, env, timeout, cwd=None, extra_secrets=()):
+            recorded_calls.append((list(args), dict(env)))
+            return CommandResult(
+                args=tuple(args), returncode=0, stdout="", stderr="", duration_ms=1
+            )
+
+    dl_res = bootstrap.download_grype_offline_db(
+        settings,
+        FakeRunner(),
+        grype_binary="/fake/bin/grype",
+    )
+    assert dl_res.returncode == 0
+    args, env = recorded_calls[0]
+    assert args == ["/fake/bin/grype", "db", "update"]
+    assert env["GRYPE_DB_CACHE_DIR"] == str(settings.grype_db_dir.resolve())
+    assert env["GRYPE_CHECK_FOR_APP_UPDATE"] == "false"
+    assert "GITHUB_TOKEN" not in env
+
+    # Verify has_grype_offline_db detects vulnerability.db and run_bootstrap skips re-seeding
+    db_file = settings.grype_db_dir / "5" / "vulnerability.db"
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    db_file.write_bytes(b"sqlite-db-placeholder")
+    assert bootstrap.has_grype_offline_db(settings.grype_db_dir) is True
+
+    grype_tar = _make_tar_gz_bytes([("grype", b"grype-bin", "file")])
+    fake_grype = bootstrap.ToolAsset(
+        tool="grype",
+        version="v0.124.0",
+        repo="anchore/grype",
+        asset_name="grype_0.124.0_darwin_arm64.tar.gz",
+        sha256=_sha256_bytes(grype_tar),
+        archive_format="tar.gz",
+        target_name="grype",
+    )
+    monkeypatch.setattr(bootstrap, "select_assets", lambda *_a, **_kw: [fake_grype])
+    monkeypatch.setattr(bootstrap, "missing_platform_tools", lambda *_a, **_kw: [])
+
+    grype_seed_calls = 0
+
+    def fake_grype_seed(*_args, **_kwargs):
+        nonlocal grype_seed_calls
+        grype_seed_calls += 1
+        return CommandResult(args=("grype",), returncode=0, stdout="", stderr="", duration_ms=1)
+
+    res_skip = bootstrap.run_bootstrap(
+        settings=settings,
+        skip_osv_db=True,
+        platform_name="darwin",
+        machine="arm64",
+        downloader=lambda _u, d: (d.write_bytes(grype_tar), _sha256_bytes(grype_tar))[1],
+        grype_db_downloader=fake_grype_seed,
+    )
+    assert res_skip["grype_db"] == "skipped"
+    assert grype_seed_calls == 0
+
+    res_force = bootstrap.run_bootstrap(
+        settings=settings,
+        skip_osv_db=True,
+        force=True,
+        platform_name="darwin",
+        machine="arm64",
+        downloader=lambda _u, d: (d.write_bytes(grype_tar), _sha256_bytes(grype_tar))[1],
+        grype_db_downloader=fake_grype_seed,
+    )
+    assert res_force["grype_db"] == "seeded"
+    assert grype_seed_calls == 1
 
 
 def test_bootstrap_installs_osv_scanner_before_seeding_osv_db(

@@ -609,3 +609,153 @@ def test_detail_top_packages_and_antiflood_controls(client: TestClient) -> None:
     assert "Group by package" in resp.text
     assert "Show 50 more" in resp.text
     assert "5.4.21, 7.0.6" in resp.text
+
+
+def test_sbom_export_endpoint_and_cleanup_on_deletes(client: TestClient, test_settings) -> None:
+    csrf = _get_csrf(client)
+    store: AssessmentStore = client.app.state.store
+
+    def _make_repo(name: str) -> ParsedRepo:
+        return ParsedRepo(
+            owner="octocat",
+            repo=name,
+            clone_url=f"https://github.com/octocat/{name}.git",
+            display_url=f"https://github.com/octocat/{name}",
+        )
+
+    aid_single = store.create_assessment(_make_repo("sbom-single"))
+    aid_bulk = store.create_assessment(_make_repo("sbom-bulk"))
+    aid_all = store.create_assessment(_make_repo("sbom-all"))
+    aid_active = store.create_assessment(_make_repo("sbom-active"))
+
+    sample_runs = [
+        ScannerRunResult(
+            scanner_name="syft",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.PASS,
+            reason="Generated CycloneDX SBOM with 2 components.",
+        )
+    ]
+    sbom_profile = RepoProfile(
+        has_iac_files=True,
+        iac_files=["Dockerfile"],
+        sbom_summary={
+            "bom_format": "CycloneDX",
+            "spec_version": "1.5",
+            "component_count": 2,
+            "ecosystem_counts": {"npm": 2},
+            "license_counts": {"MIT": 2},
+            "sbom_available": True,
+        },
+    )
+    for aid in (aid_single, aid_bulk, aid_all):
+        store.save_results(
+            aid,
+            repo_profile=sbom_profile,
+            scanner_runs=sample_runs,
+            risk_summary=calculate_risk_summary(sample_runs),
+        )
+
+    # 404 before SBOM file exists
+    assert client.get(f"/assessments/{aid_single}/export/sbom").status_code == 404
+
+    # Write SBOM files for all four IDs
+    sbom_content = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": []})
+    for aid in (aid_single, aid_bulk, aid_all, aid_active):
+        (test_settings.sboms_dir / f"{aid}.cdx.json").write_text(sbom_content, encoding="utf-8")
+
+    # 200 export with nosniff header + detail page shows Export SBOM button & summary block
+    sbom_resp = client.get(f"/assessments/{aid_single}/export/sbom")
+    assert sbom_resp.status_code == 200
+    assert sbom_resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert json.loads(sbom_resp.text)["bomFormat"] == "CycloneDX"
+
+    detail_resp = client.get(f"/assessments/{aid_single}")
+    assert detail_resp.status_code == 200
+    assert "Export SBOM (CycloneDX)" in detail_resp.text
+    assert "Software Bill of Materials (SBOM)" in detail_resp.text
+    assert "IaC / Config" in detail_resp.text
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in detail_resp.text
+
+    # Single delete removes its SBOM file
+    assert (
+        client.post(
+            f"/assessments/{aid_single}/delete",
+            data={"csrf_token": csrf},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert not (test_settings.sboms_dir / f"{aid_single}.cdx.json").exists()
+
+    # Bulk delete removes completed SBOM, preserves active QUEUED SBOM
+    assert (
+        client.post(
+            "/assessments/bulk-delete",
+            data={"csrf_token": csrf, "assessment_ids": [aid_bulk, aid_active]},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert not (test_settings.sboms_dir / f"{aid_bulk}.cdx.json").exists()
+    assert (test_settings.sboms_dir / f"{aid_active}.cdx.json").exists()
+
+    # Delete all removes remaining completed SBOM, still preserves active QUEUED SBOM
+    assert (
+        client.post(
+            "/assessments/delete-all",
+            data={"csrf_token": csrf},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert not (test_settings.sboms_dir / f"{aid_all}.cdx.json").exists()
+    assert (test_settings.sboms_dir / f"{aid_active}.cdx.json").exists()
+
+
+def test_base_ref_validation_persistence_and_rendering(client: TestClient) -> None:
+    csrf = _get_csrf(client)
+    store: AssessmentStore = client.app.state.store
+
+    # Invalid base_ref rejected with HTTP 400
+    for bad_base in ("-bad", "v1..v2", "../etc"):
+        bad_resp = client.post(
+            "/assessments",
+            data={
+                "repo_url": "https://github.com/octocat/hello-world",
+                "ref": "v2.0.0",
+                "base_ref": bad_base,
+                "csrf_token": csrf,
+                "scanners": ["malcontent-diff"],
+            },
+        )
+        assert bad_resp.status_code == 400
+
+    # Valid base_ref accepted, persisted in SQLite, and shown in detail & Markdown
+    ok_resp = client.post(
+        "/assessments",
+        data={
+            "repo_url": "https://github.com/octocat/hello-world",
+            "ref": "v2.0.0",
+            "base_ref": "v1.0.0",
+            "csrf_token": csrf,
+            "scanners": ["malcontent-diff"],
+        },
+        follow_redirects=False,
+    )
+    assert ok_resp.status_code == 303
+    aid = ok_resp.headers["location"].rsplit("/", 1)[-1]
+    saved = store.get_assessment(aid)
+    assert saved is not None
+    assert saved["base_ref"] == "v1.0.0"
+
+    detail = client.get(f"/assessments/{aid}")
+    assert detail.status_code == 200
+    assert "Base Ref:" in detail.text
+    assert "v1.0.0" in detail.text
+
+    md = client.get(f"/assessments/{aid}/export/markdown")
+    assert md.status_code == 200
+    assert "Base Ref (Behavioral Diff):" in md.text
+    assert "v1.0.0" in md.text

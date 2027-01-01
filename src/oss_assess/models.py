@@ -58,12 +58,16 @@ class ParsedRepo(BaseModel):
     clone_url: str
     display_url: str
     ref: str | None = None
+    base_ref: str | None = None
 
 
 class RepoProfile(BaseModel):
     has_git_dir: bool = False
     has_github_workflows: bool = False
     workflow_files: list[str] = Field(default_factory=list)
+    has_iac_files: bool = False
+    iac_files: list[str] = Field(default_factory=list)
+    sbom_summary: dict[str, Any] = Field(default_factory=dict)
     detected_ecosystems: list[str] = Field(default_factory=list)
     file_count: int = 0
     commit_sha: str | None = None

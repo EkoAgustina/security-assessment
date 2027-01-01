@@ -335,3 +335,55 @@ def test_opengrep_and_malcontent_security_invariants() -> None:
     assert "--processes" not in mal_src
     assert '"analyze"' in mal_src
     assert '"--"' in mal_src
+
+
+def test_trivy_syft_grype_registration_and_offline_invariants() -> None:
+    from oss_assess.scanners import build_stage1_scanners
+
+    names = [adapter.name for adapter in build_stage1_scanners()]
+    assert names == [
+        "scorecard",
+        "provenance",
+        "osv-scanner",
+        "syft",
+        "grype",
+        "gitleaks",
+        "zizmor",
+        "actionlint",
+        "trivy",
+        "opengrep",
+        "malcontent",
+        "malcontent-diff",
+        "guarddog",
+    ]
+    assert names.index("syft") < names.index("grype")
+
+    trivy_src = (SRC_ROOT / "scanners" / "trivy.py").read_text(encoding="utf-8")
+    assert '"--offline-scan"' in trivy_src
+    assert '"--skip-dirs"' in trivy_src
+    assert '".git"' in trivy_src
+    assert "0.69.4" in trivy_src
+    assert '"--"' in trivy_src
+
+    syft_src = (SRC_ROOT / "scanners" / "syft.py").read_text(encoding="utf-8")
+    assert '"**/.git/**"' in syft_src
+    assert '"--"' in syft_src
+
+    grype_src = (SRC_ROOT / "scanners" / "grype.py").read_text(encoding="utf-8")
+    assert '"GRYPE_DB_AUTO_UPDATE": "false"' in grype_src
+    assert '"GRYPE_DB_VALIDATE_AGE": "false"' in grype_src
+    assert '"--"' in grype_src
+
+    diff_src = (SRC_ROOT / "scanners" / "malcontent_diff.py").read_text(encoding="utf-8")
+    assert '"diff"' in diff_src
+    assert '"--file-risk-increase"' in diff_src
+    assert '"--"' in diff_src
+
+    prov_src = (SRC_ROOT / "scanners" / "provenance.py").read_text(encoding="utf-8")
+    assert '"attestation"' in prov_src
+    assert '"verify-blob"' in prov_src
+    assert '"--"' in prov_src
+
+    gd_src = (SRC_ROOT / "scanners" / "guarddog.py").read_text(encoding="utf-8")
+    assert '"--output-format=json"' in gd_src
+    assert '"--"' in gd_src

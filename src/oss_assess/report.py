@@ -28,6 +28,8 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
     partial_suffix = " (Partial)" if assessment.get("is_partial_score") else ""
     ecosystems = ", ".join(profile.get("detected_ecosystems") or []) or "-"
     wf_count = len(profile.get("workflow_files") or [])
+    iac_count = len(profile.get("iac_files") or [])
+    sbom_summary = profile.get("sbom_summary") or {}
     commit_sha = profile.get("commit_sha") or "-"
     verdict = assessment.get("verdict_label") or assessment.get("risk_level")
     selected_scanners = assessment.get("selected_scanners") or []
@@ -81,6 +83,11 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
             f"- **Assessment ID:** `{assessment['id']}`",
             f"- **Repository URL:** {assessment['display_url']}",
             f"- **Ref / Tag:** {assessment.get('ref') or 'default'}",
+            *(
+                [f"- **Base Ref (Behavioral Diff):** `{assessment['base_ref']}`"]
+                if assessment.get("base_ref")
+                else []
+            ),
             f"- **Scanned Commit SHA:** `{commit_sha}`",
             f"- **Job Status:** `{assessment['status']}`",
             f"- **Selected Scanners:** {scope_text}",
@@ -90,6 +97,7 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
             f"- **Full Coverage:** {'Yes' if assessment.get('coverage_complete') else 'No'}",
             f"- **Detected Ecosystems:** {ecosystems}",
             f"- **GitHub Workflow Files:** {wf_count}",
+            f"- **IaC / Container Config Files:** {iac_count}",
             f"- **Total Findings:** {assessment['total_findings']}",
             "- **Severity Breakdown:** "
             f"CRITICAL={sev_counts.get('CRITICAL', 0)}, "
@@ -176,6 +184,24 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
                     + " |"
                 )
         lines.append("")
+
+    if isinstance(sbom_summary, dict) and sbom_summary.get("component_count") is not None:
+        eco_map = sbom_summary.get("ecosystem_counts") or {}
+        lic_map = sbom_summary.get("license_counts") or {}
+        eco_str = ", ".join(f"{k} ({v})" for k, v in list(eco_map.items())[:8]) or "-"
+        lic_str = ", ".join(f"{k} ({v})" for k, v in list(lic_map.items())[:8]) or "-"
+        lines.extend(
+            [
+                "## Software Bill of Materials (SBOM)",
+                "",
+                f"- **Format:** {sbom_summary.get('bom_format', 'CycloneDX')} "
+                f"{sbom_summary.get('spec_version', '')}".rstrip(),
+                f"- **Total Components:** {sbom_summary.get('component_count', 0)}",
+                f"- **Ecosystem Breakdown:** {eco_str}",
+                f"- **Top Licenses:** {lic_str}",
+                "",
+            ]
+        )
 
     lines.extend(
         [
@@ -264,6 +290,8 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
                 fixed = meta.get("fixed_version")
                 fix_txt = f"Fix: {fixed}" if fixed else "Fix available"
                 notes.append(fix_txt)
+            elif meta.get("resolution"):
+                notes.append(f"Resolution: {str(meta['resolution'])[:100]}")
             if meta.get("aliases"):
                 notes.append("Aliases: " + ", ".join(str(a) for a in meta["aliases"][:5]))
             if meta.get("affected_versions"):

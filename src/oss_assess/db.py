@@ -17,6 +17,7 @@ from oss_assess.models import (
     ScannerRunResult,
     utc_now_iso,
 )
+from oss_assess.security import SecurityError, ensure_within_base
 
 ACTIVE_JOB_STATUSES = (JobStatus.QUEUED.value, JobStatus.RUNNING.value)
 
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS assessments (
     owner TEXT NOT NULL,
     repo_name TEXT NOT NULL,
     ref TEXT,
+    base_ref TEXT,
     status TEXT NOT NULL,
     stage TEXT NOT NULL DEFAULT 'QUEUED',
     risk_score INTEGER NOT NULL DEFAULT 0,
@@ -92,10 +94,26 @@ CREATE INDEX IF NOT EXISTS idx_assessments_created_at ON assessments(created_at 
 class AssessmentStore:
     """Parameterized SQLite repository for local assessment history."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, sboms_dir: Path | None = None) -> None:
         self.db_path = db_path.resolve()
+        self.sboms_dir = sboms_dir.resolve() if sboms_dir is not None else None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+
+    def _cleanup_sboms(self, assessment_ids: Sequence[str]) -> None:
+        if self.sboms_dir is None or not self.sboms_dir.exists():
+            return
+        for aid in assessment_ids:
+            if not aid:
+                continue
+            try:
+                sbom_path = ensure_within_base(
+                    self.sboms_dir / f"{aid}.cdx.json", self.sboms_dir
+                )
+            except SecurityError:
+                continue
+            if sbom_path.is_file():
+                sbom_path.unlink(missing_ok=True)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
@@ -111,6 +129,7 @@ class AssessmentStore:
                 conn,
                 "assessments",
                 {
+                    "base_ref": "TEXT",
                     "verdict_label": "TEXT NOT NULL DEFAULT ''",
                     "is_partial_score": "INTEGER NOT NULL DEFAULT 0",
                     "score_breakdown_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -151,9 +170,9 @@ class AssessmentStore:
             conn.execute(
                 """
                 INSERT INTO assessments (
-                    id, repo_url, display_url, owner, repo_name, ref,
+                    id, repo_url, display_url, owner, repo_name, ref, base_ref,
                     status, stage, selected_scanners_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     assessment_id,
@@ -162,6 +181,7 @@ class AssessmentStore:
                     repo.owner,
                     repo.repo,
                     repo.ref,
+                    repo.base_ref,
                     JobStatus.QUEUED.value,
                     "Queued for execution",
                     json.dumps(selected_list),
@@ -354,8 +374,14 @@ class AssessmentStore:
 
     def delete_assessment(self, assessment_id: str) -> bool:
         with self._connect() as conn:
-            cursor = conn.execute("DELETE FROM assessments WHERE id = ?", (assessment_id,))
-            return cursor.rowcount > 0
+            cursor = conn.execute(
+                "DELETE FROM assessments WHERE id = ? AND status NOT IN (?, ?)",
+                (assessment_id, *ACTIVE_JOB_STATUSES),
+            )
+            deleted = cursor.rowcount > 0
+        if deleted:
+            self._cleanup_sboms([assessment_id])
+        return deleted
 
     def delete_assessments_bulk(self, assessment_ids: Sequence[str]) -> dict[str, int]:
         """Delete selected non-active assessments and their child rows in a transaction."""
@@ -365,13 +391,13 @@ class AssessmentStore:
 
         deleted = 0
         skipped_active = 0
+        deletable_ids: list[str] = []
         with self._connect() as conn:
             placeholders = ", ".join("?" for _ in unique_ids)
             rows = conn.execute(
                 f"SELECT id, status FROM assessments WHERE id IN ({placeholders})",
                 tuple(unique_ids),
             ).fetchall()
-            deletable_ids: list[str] = []
             for row in rows:
                 if row["status"] in ACTIVE_JOB_STATUSES:
                     skipped_active += 1
@@ -394,10 +420,13 @@ class AssessmentStore:
                     params,
                 )
                 deleted = cursor.rowcount
+        if deletable_ids:
+            self._cleanup_sboms(deletable_ids)
         return {"deleted": deleted, "skipped_active": skipped_active}
 
     def delete_all_assessments(self) -> dict[str, int]:
         """Delete all non-active assessments and their child rows in a transaction."""
+        deletable_ids: list[str] = []
         with self._connect() as conn:
             active_row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM assessments WHERE status IN (?, ?)",
@@ -427,7 +456,10 @@ class AssessmentStore:
                 f"DELETE FROM assessments WHERE id IN ({placeholders})",
                 params,
             )
-            return {"deleted": cursor.rowcount, "skipped_active": skipped_active}
+            deleted = cursor.rowcount
+        if deletable_ids:
+            self._cleanup_sboms(deletable_ids)
+        return {"deleted": deleted, "skipped_active": skipped_active}
 
     @staticmethod
     def _row_to_assessment(row: sqlite3.Row) -> dict[str, Any]:

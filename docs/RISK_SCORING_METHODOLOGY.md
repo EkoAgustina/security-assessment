@@ -7,7 +7,7 @@ OSS Security Assessment uses a deterministic, transparent, **Multi-Domain Probab
 ## 1. Authoritative Standards & References
 
 1. **NIST SP 800-30 Rev. 1 (2012)** — *Guide for Conducting Risk Assessments*, National Institute of Standards and Technology. Used for qualitative risk bands (`Low`, `Medium`, `High`, `Critical`), risk-as-function-of-impact-and-likelihood framing, and explicit uncertainty/coverage disclosure.
-2. **NIST SP 800-218 (2022)** — *Secure Software Development Framework (SSDF) Version 1.1*, National Institute of Standards and Technology. Used to organize scanner outputs into orthogonal software supply-chain security domains (`Third-Party Dependencies`, `Source Code Security (SAST)`, `Exposed Secrets & Credentials`, `CI/CD Workflow Security`, `Behavioral & Capability Signals`, and `Project Maintenance Posture`).
+2. **NIST SP 800-218 (2022)** — *Secure Software Development Framework (SSDF) Version 1.1*, National Institute of Standards and Technology. Used to organize scanner outputs into orthogonal software supply-chain security domains (`Third-Party Dependencies`, `Source Code Security (SAST)`, `Exposed Secrets & Credentials`, `IaC & Container Configuration`, `CI/CD Workflow Security`, `Behavioral & Capability Signals`, and `Project Maintenance Posture`).
 3. **FIRST CVSS v3.1 (2019) & v4.0 (2023) Specifications** — *Common Vulnerability Scoring System*, Forum of Incident Response and Security Teams. Used for exact CVSS v3.1/v3.0 Base Score vector evaluation and standardized qualitative impact midpoints.
 4. **OWASP Risk Rating Methodology** — Open Worldwide Application Security Project. Used to separate technical **Impact** ($I_i$) from static-analysis **Likelihood / Confidence** ($L_i$).
 5. **Judea Pearl (1988)** — *Probabilistic Reasoning in Intelligent Systems: Networks of Plausible Inference*, Morgan Kaufmann. Used for the **Noisy-OR** probabilistic independence model governing diminishing-returns aggregation within and across security domains.
@@ -37,6 +37,12 @@ Because static scanners vary substantially in precision and exploitability conte
 | Scanner | Finding Condition | Likelihood ($L_i$) | Rationale |
 | --- | --- | ---: | --- |
 | `osv-scanner` | Verified advisory in manifest/lockfile | 0.80 | Confirmed vulnerable version; static scan cannot prove runtime reachability |
+| `grype` | SBOM/directory advisory match in local Grype DB | 0.80 | Static SBOM/lockfile CVE match; deduplicated against `osv-scanner` |
+| `syft` | CycloneDX SBOM component/license inventory | 0.00 | Inventory artifact generator (produces 0 vulnerability findings) |
+| `trivy` | IaC/container misconfiguration (`CRITICAL`/`HIGH`) | 0.75 | High-impact configuration flaw (e.g., privileged container, open secrets/IAM) |
+| `trivy` | IaC/container misconfiguration (`MEDIUM`) | 0.55 | Moderate hardening gap in Dockerfile, Compose, Terraform, or Kubernetes |
+| `trivy` | IaC/container misconfiguration (`LOW`) | 0.30 | Low-severity configuration hardening suggestion |
+| `trivy` | IaC/container misconfiguration (`INFO`) | 0.00 | Informational notice only |
 | `opengrep` | `confidence=HIGH` | 0.90 | High-precision local backdoor/obfuscation/exfiltration rule |
 | `opengrep` | `confidence=MEDIUM` (default) | 0.70 | Suspicious pattern requiring contextual review |
 | `opengrep` | `confidence=LOW` | 0.45 | Heuristic pattern with higher false-positive potential |
@@ -51,6 +57,13 @@ Because static scanners vary substantially in precision and exploitability conte
 | `malcontent` | `RiskLevel=CRITICAL` | 0.75 | High-risk binary/script capability indicator |
 | `malcontent` | `RiskLevel=HIGH` | 0.35 | Elevated capability signal requiring manual context check |
 | `malcontent` | `RiskLevel=MEDIUM` | 0.10 | Common capability indicator (e.g., networking/process spawn) |
+| `malcontent-diff` | `RiskLevel=CRITICAL` | 0.85 | Newly introduced or escalated critical capability vs Base Ref |
+| `malcontent-diff` | `RiskLevel=HIGH` | 0.60 | Newly introduced or escalated high-risk capability vs Base Ref |
+| `malcontent-diff` | `RiskLevel=MEDIUM` | 0.25 | Newly introduced medium capability delta vs Base Ref |
+| `guarddog` | `CRITICAL`/`HIGH` heuristic | 0.70 | High-risk npm/PyPI/Go supply-chain execution/exfiltration heuristic |
+| `guarddog` | `MEDIUM` heuristic | 0.40 | Moderate supply-chain package/source heuristic |
+| `guarddog` | `LOW` heuristic | 0.20 | Low-confidence supply-chain metadata signal |
+| `provenance` | Missing release attestation/Cosign (`LOW`) | 0.45 | Supply-chain provenance hygiene warning (never escalates to High/Critical or malware verdict) |
 | `scorecard` | Maintenance posture check `< 10` | 0.50 | Repository governance and maintenance posture signal |
 
 Each finding's individual effective risk is:
@@ -61,18 +74,24 @@ Signal qualification rules:
 - **Serious signal:** `severity in {CRITICAL, HIGH}` and $L_i \ge 0.35$.
 - **Critical evidence gate:** `severity == CRITICAL` and $L_i \ge 0.50$.
 
-### Step 3 — Per-Domain Diminishing-Returns Aggregation (Noisy-OR)
+### Step 3 — Per-Domain Diminishing-Returns Aggregation (Noisy-OR) & Anti-Double-Counting
 
-Findings are partitioned into six NIST SSDF-aligned security domains, each with a domain risk ceiling $M_d$ and maximum volume uplift $\Delta_d$:
+Findings are partitioned into seven NIST SSDF-aligned security domains, each with a domain risk ceiling $M_d$ and maximum volume uplift $\Delta_d$:
 
 | Domain ID | Domain Label | Scanners | Ceiling ($M_d$) | Max Volume Uplift ($\Delta_d$) |
 | --- | --- | --- | ---: | ---: |
-| `dependencies` | Third-Party Dependencies | `osv-scanner` | 0.95 | 0.15 |
+| `dependencies` | Third-Party Dependencies | `osv-scanner`, `grype`, `syft` | 0.95 | 0.15 |
 | `source_code` | Source Code Security (SAST) | `opengrep` | 0.95 | 0.15 |
 | `secrets` | Exposed Secrets & Credentials | `gitleaks` | 0.90 | 0.15 |
+| `iac_misconfig` | IaC & Container Configuration | `trivy` | 0.80 | 0.15 |
 | `ci_cd` | CI/CD Workflow Security | `zizmor`, `actionlint` | 0.70 | 0.15 |
-| `behavior` | Behavioral & Capability Signals | `malcontent` | 0.85 (0.18 if MEDIUM-only) | 0.12 |
-| `posture` | Project Maintenance Posture | `scorecard` | 0.45 | 0.10 |
+| `behavior` | Behavioral & Capability Signals | `malcontent`, `malcontent-diff`, `guarddog` | 0.85 (0.18 if MEDIUM-only) | 0.12 |
+| `posture` | Project Maintenance Posture | `scorecard`, `provenance` | 0.45 | 0.10 |
+
+**Non-Malware Provenance Rule:** Missing GitHub Artifact Attestations or Cosign signatures (`provenance`) are always emitted as `Severity.LOW` with $L_i = 0.45$ ($r_i = 0.1125$) inside the `posture` domain. They never satisfy the serious-signal or Critical evidence gates and are never treated as an automatic malware verdict.
+
+**Cross-Scanner Dependency Advisory Deduplication (Anti-Double-Counting):**
+Before aggregating the `dependencies` domain, findings emitted by `osv-scanner` and `grype` are clustered when they refer to the same normalized package name (`package_name.lower()`) **and** share any advisory identifier across primary vulnerability IDs, `aliases`, or `group_ids` (e.g., `GHSA-xxxx` with alias `CVE-2026-1234` from `osv-scanner` and `CVE-2026-1234` from `grype`). Within each duplicate cluster, only the single highest-risk entry ($\max(r_i, I_i)$) enters the Noisy-OR product so scanning with two complementary engines never artificially inflates the score.
 
 Within each active domain $d$, individual finding risks are sorted descending: $r_1 \ge r_2 \ge \dots \ge r_n$.
 - Peak single-finding risk: $r_1$.
