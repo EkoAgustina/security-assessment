@@ -1,120 +1,139 @@
+cat <<'EOF' > AGENTS.md
 # AGENTS.md — Local Open Source Security Assessment (Native Web UI)
 
-## 1. Tujuan & Prinsip Utama Proyek
-Proyek ini adalah aplikasi web lokal (*on-demand*) agar pengguna cukup menempelkan URL repositori GitHub di browser, lalu aplikasi menjalankan asesmen keamanan (Malware, Backdoor, Supply Chain Attack, kerentanan, dan miskonfigurasi) dan menampilkan hasilnya langsung di antarmuka web.
+## 1. Project Purpose & Core Principles
+This project is a local, on-demand web application where users paste a public GitHub repository URL into their browser to run security assessments (malware indicators, backdoors, supply-chain attacks, dependency vulnerabilities, secrets, and misconfigurations) and inspect results directly in a native web UI.
 
-Prinsip wajib:
-- **Rp 0 (tanpa biaya ekstra):** Seluruh *library*, *scanner*, dan layanan harus *open source*, lokal, atau layanan publik gratis. Dilarang menambahkan SDK AI berbayar, API key cloud berbayar, atau SaaS berlangganan.
-- **On-demand & tanpa Docker di macOS:** Dirancang berjalan langsung secara *native* di MacBook saat dibuka (bukan *service* 24/7 dan **tanpa dependensi Docker**).
-- **Fail-safe & jujur:** Jika sebuah *scanner* gagal, *timeout*, atau biner belum terpasang, tandai statusnya sebagai `ERROR` atau `SKIPPED` di tampilan web dan laporan—**jangan pernah** menganggapnya `CLEAN`/`PASS`.
+Mandatory principles:
+- **Zero cost ($0 / Rp 0):** All libraries, scanners, and services must be open source, local, or free public services. Never add paid AI SDKs, paid cloud API keys, or subscription SaaS integrations.
+- **Native, on-demand & Docker-free (Cross-OS):** Designed to run natively on macOS, Linux, and Windows on demand (not a 24/7 service and **zero Docker dependency** in Phase 1 and Phase 2).
+- **Fail-safe & honest reporting:** If a scanner fails, times out, lacks a binary/prerequisite, or is unselected by the user, mark its status explicitly as `ERROR`, `TIMEOUT`, `SKIPPED`, or `NOT_SELECTED` in both the UI and exports—**never** treat it as `CLEAN`/`PASS`.
+- **100% English consistency:** All user-facing UI text, labels, buttons, notifications, API validation errors, worker stages, scanner reasons/titles/descriptions, Opengrep YAML rule messages, Executive Summary narratives, exports (JSON/Markdown), and project documentation MUST be written strictly in clear, professional English. Never introduce Indonesian strings into user-facing output.
 
-## 2. Arsitektur & Tumpukan Teknologi (Wajib Patuhi)
-- **Bahasa utama:** **Python** saja (jangan gunakan Golang, Rust, atau Node.js untuk aplikasi utama).
-- **Backend web:** **FastAPI** + `uvicorn`, memakai pola modular (*adapter/plugin* per *scanner*).
-- **Frontend:** **HTML sederhana** yang dirender dari server menggunakan **Jinja2** (`TemplateResponse(request=request, name=..., context=...)`) + **CSS polos** lokal.
-  - **Dilarang** menggunakan React, Next.js, Vue, Svelte, Tailwind build step, npm, atau bundler JavaScript apa pun.
-  - **Dilarang** memuat CSS/JS/font dari CDN eksternal agar aplikasi tetap berfungsi *offline* dan aman.
-  - JavaScript murni (*vanilla JS*) hanya boleh dipakai minimal (misalnya *polling* status progres pemindaian atau filter tabel temuan).
-- **Penyimpanan & ekspor:** **SQLite** lokal untuk riwayat asesmen dan status job, dengan tampilan detail langsung di browser serta tombol ekspor laporan **JSON** dan **Markdown**.
-- **Eksekusi non-blocking:** Proses pemindaian dijalankan di *background worker* / antrean lokal dengan status `QUEUED` -> `RUNNING` -> `DONE` / `FAILED` dan batas *timeout* per *scanner*, sehingga halaman web tidak macet.
-- **Eksekusi *scanner* *native* (tanpa Docker):** Setiap *scanner* dipanggil sebagai biner lokal lewat `subprocess.run(..., shell=False)` dengan *working directory* khusus hasil *clone*, batas `timeout`, batas baca *stdout/stderr*, dan `env` minimal yang sudah dibersihkan dari kredensial host.
-- **Pemindaian adaptif:** Setiap *scanner* mendeklarasikan syarat ekosistemnya (misalnya lewati `GuardDog` jika bukan npm/PyPI/Go, lewati `zizmor`/`actionlint` jika tidak ada `.github/workflows`, tandai `SKIPPED` jika biner belum tersedia).
-- **Normalisasi tunggal:** Seluruh output *scanner* (JSON/SARIF) dinormalisasi ke satu skema data (ID, scanner, severity, kategori, file/baris, bukti, dan status eksekusi) sebelum masuk ke kalkulator *risk scoring*.
+## 2. Architecture & Technology Stack (Mandatory)
+- **Primary language:** **Python** only (do not introduce Go, Rust, or Node.js for the core application).
+- **Web backend:** **FastAPI** + `uvicorn`, structured with modular scanner adapters/plugins.
+- **Frontend:** Server-rendered **HTML** via **Jinja2** (`TemplateResponse(request=request, name=..., context=...)`) + plain local **CSS**.
+  - **Forbidden:** React, Next.js, Vue, Svelte, Tailwind build steps, npm, or JavaScript bundlers.
+  - **Forbidden:** External CDN assets (CSS, JS, fonts) so the app stays offline-capable and CSP-compliant.
+  - **Minimalist UI:** Keep the header clean (`OSS Security Assessment` brand link only—do not add phase/environment badges such as `Tahap 1` or `No Docker`).
+  - **Vanilla JS only:** Keep `app.js` minimal (live status polling, finding filters, scanner selection helpers, and accessible HTML5 `<dialog>` confirmation modals).
+- **Storage & export:** Local **SQLite** for assessment history, selected scanner scopes, and job states, with detail views in the browser and **JSON** + **Markdown** report exports.
+- **Non-blocking execution:** Run assessments in a local background worker queue (`QUEUED` -> `RUNNING` -> `DONE` / `FAILED`) with explicit per-scanner timeouts so the web server stays responsive.
+- **Native scanner execution (no Docker):** Invoke every scanner binary via `subprocess.run(..., shell=False)` with a dedicated clone working directory, explicit `timeout`, bounded `stdout`/`stderr` capture, and a sanitized minimal `env` stripped of host credentials.
+- **Selective & adaptive scanning:**
+  - Users can select any subset of scanners before starting a scan (minimum 1 scanner required). Unselected scanners MUST NOT spawn subprocesses and must be recorded as `NOT_SELECTED`, marking assessment coverage as partial.
+  - Each scanner declares its ecosystem prerequisites (e.g., skip `zizmor`/`actionlint` if `.github/workflows` is absent, skip `guarddog` if not npm/PyPI/Go, mark `SKIPPED` if the binary is unavailable).
+- **Unified normalization:** Normalize all scanner outputs (JSON/SARIF) into a single finding schema (`finding_id`, `scanner`, `severity`, `category`, `title`, `description`, `file_path`, `line_number`, `evidence`, `execution_status`, `metadata`) before risk scoring.
+- **Executive Summary standard:** Never use the term `Non-Technical`. Present an **Executive Summary** where every Key Finding includes four structured facets:
+  1. `what_found` (concrete counts, top affected packages/rules/files, fix availability)
+  2. `significance` (scale, severity distribution, actionable vs. low-signal/placeholder breakdown)
+  3. `potential_impact` (context-aware real-world consequences if unaddressed)
+  4. `why_it_matters` (actionable rationale before running, integrating, or deploying the repo)
+- **Academically defensible Risk Scoring (`docs/RISK_SCORING_METHODOLOGY.md`):**
+  - Risk scores MUST follow the documented **Multi-Domain Probabilistic Risk Model** grounded in **FIRST CVSS v3.1/v4.0** (exact CVSS v3.x vector base-score calculation + official qualitative band midpoints), **OWASP Risk Rating Methodology** (per-finding static-analysis likelihood/confidence factor $L_i$), **Noisy-OR diminishing-returns probabilistic aggregation** (Pearl, 1988) across **NIST SP 800-218 (SSDF)** security domains, and **NIST SP 800-30 Rev. 1** qualitative bands + evidence gates.
+  - **Every new scanner** added in Phase 2B or Phase 3 MUST register its security domain, impact mapping, and documented confidence factor $L_i$ in both `src/oss_assess/scoring.py` and `docs/RISK_SCORING_METHODOLOGY.md`. Never introduce ad-hoc additive point weights or unverified citations.
 
-## 3. Cakupan Bertahap (Scope Control)
-Bangun proyek secara bertahap. **Hanya kerjakan tahap yang diminta secara eksplisit di sesi saat ini**—jangan membangun seluruh komponen sekaligus.
+## 3. Phased Scope Control
+Build incrementally. **Only implement the phase/items explicitly requested in the current session**—do not build unrequested components ahead of schedule.
 
-- **Tahap 1 — MVP Web UI & Asesmen Statis:**
-  - Halaman utama HTML sederhana (form URL GitHub, pilihan ref/tag opsional, daftar riwayat asesmen, serta panel status ketersediaan biner *scanner*).
-  - Halaman progres & detail hasil (skor risiko, ringkasan status tiap scanner, tabel temuan terfilter, ekspor JSON/Markdown).
-  - Modul inti:
-    1. Repository Collector
-    2. OpenSSF Scorecard
-    3. OSV-Scanner (mode `--offline`)
-    4. Gitleaks
-    5. `zizmor` & `actionlint`
-    6. Report Generator & Risk Scoring (SQLite + render HTML)
-- **Tahap 2 — Deep Supply Chain & Artifact Verification:**
-  7. Malcontent (termasuk mode `diff` antar rilis/tag)
-  8. GuardDog (npm, PyPI, Go)
-  9. Opengrep (aturan YAML kustom/komunitas, atau aturan internal non-komersial sesuai lisensi)
-  10. Syft & Grype (SBOM & CVE dari SBOM)
-  11. Trivy (fokus IaC/Dockerfile & `fs --scanners misconfig`; pemindaian *container image* bersifat opsional)
-  12. Cosign & GitHub Artifact Attestations (`gh attestation verify`)
-- **Tahap 3 — AI Triage & Runtime Sandbox Opsional:**
-  13. AI-Assisted Analysis (Ollama lokal *native* di `http://localhost:11434`)
-  14. Runtime Monitoring (opsional; alat eBPF seperti Falco/Tetragon memerlukan kernel Linux lewat VM ringan seperti Lima—bukan wajib Docker)
+- **Phase 1 — MVP Web UI & Static Assessment (Completed):**
+  1. Repository Collector (safe shallow clone, ecosystem detection, commit SHA, GitHub public metadata)
+  2. OpenSSF Scorecard (optional, `FETCH` phase)
+  3. OSV-Scanner (`--offline` mode with separate offline DB download step)
+  4. Gitleaks (redacted secret detection + placeholder/keymap low-signal classification)
+  5. `zizmor` & `actionlint` (`.github/workflows` security & syntax linting)
+  6. SQLite storage, HTML UI, JSON/Markdown export, and Cross-OS binary bootstrapper (`bootstrap.py` with SHA-256 verification)
+- **Phase 2A & Phase 2 Refactor — SAST, Capability Analysis & Platform Polish (Completed, `v0.2.0`):**
+  7. Opengrep (`v2.3.0` cross-OS bootstrap + local YAML rule packs for supply-chain backdoors, obfuscated execution, and credential exfiltration)
+  8. Malcontent (`analyze` mode via optional `mal` binary, excluding `.git/` metadata)
+  9. Full English UI/logic/docs standardization, minimalist header, selective scanner execution (`NOT_SELECTED`), history management (Bulk Delete + Delete All with `<dialog>` confirmation and active-job protection), Executive Summary, and Academic Probabilistic Risk Scoring (`docs/RISK_SCORING_METHODOLOGY.md`)
+- **Phase 2B — Deep Supply Chain & Artifact Verification (Remaining):**
+  10. Malcontent `diff` mode (behavioral capability diff between two refs/tags)
+  11. GuardDog (supply-chain heuristics for npm, PyPI, Go)
+  12. Syft & Grype (SBOM generation in SPDX/CycloneDX and SBOM-based CVE matching)
+  13. Trivy (IaC/Dockerfile misconfiguration via `trivy fs --scanners misconfig`; container image scanning optional)
+  14. Cosign & GitHub Artifact Attestations (`gh attestation verify`)
+- **Phase 3 — Local AI Triage & Optional Runtime Sandbox (Future):**
+  15. AI-Assisted Triage via local native Ollama (`http://localhost:11434`)—send only filtered findings + targeted snippets, never the full repository
+  16. Optional Runtime Monitoring (eBPF tools such as Falco/Tetragon via lightweight Linux VM like Lima—never mandatory Docker)
 
-## 4. Aturan Keamanan Wajib (Non-Negotiable)
-Aturan berikut berlaku di semua tahap dan tidak boleh dilonggarkan demi membuat *test* lulus:
+## 4. Non-Negotiable Security Rules
+These rules apply across all phases and MUST NEVER be weakened to make tests pass:
 
-### A. Keamanan Pemindaian & Eksekusi Native (Tanpa Docker)
-1. **Tanpa dependensi Docker:** Dilarang menambahkan `Dockerfile`, `docker-compose`, SDK Docker, atau panggilan `docker run` pada Tahap 1 maupun Tahap 2.
-2. **Dilarang mengeksekusi kode target:** Aplikasi dan *scanner* tidak boleh menjalankan `npm install`, `pip install`, `cargo build`, `make`, skrip instalasi dari README, maupun *guided remediation* otomatis pada repo target.
-3. **Clone aman tanpa Git hooks:** Semua `git clone` wajib memakai `--config core.hooksPath=/dev/null`, menonaktifkan submodule otomatis, dan dilakukan lewat `subprocess.run(..., shell=False)` dengan daftar argumen eksplisit (pakai pemisah `--` sebelum URL/path). **Dilarang** memakai `shell=True` atau pola `curl | bash`.
-4. **Pisahkan fase `fetch` dan fase `scan` + sanitasi `env`:**
-   - Hanya pengunduhan repo, panggilan metadata GitHub API, OpenSSF Scorecard, `gh attestation verify`, dan pembaruan database (*advisory*/YARA) yang boleh mengakses internet.
-   - Saat memindai kode lokal, gunakan mode *offline* ketat bila didukung—misalnya **`osv-scanner --offline`** (dilarang menggantinya dengan `--offline-vulnerabilities` karena mode itu masih dapat memicu akses jaringan untuk resolusi dependensi transitif). Pastikan proses pembaruan database (`--download-offline-databases`) dipisahkan sebagai langkah *fetch* tersendiri.
-   - Kirim `env` minimal yang sudah disanitasi ke setiap proses *scanner* (wajib buang `GITHUB_TOKEN`, API key, token cloud, dan variabel rahasia lain; sisakan hanya variabel dasar seperti `PATH` dan direktori *cache* lokal yang terkontrol).
-   - Jangan pernah membaca, menyalin, atau meneruskan akses ke `~/.ssh`, `~/.aws`, `~/.git-credentials`, maupun `.env` pengguna ke proses *scanner*.
-5. **Batas direktori, sumber daya & *sandbox* opsional:**
-   - Semua hasil *clone* dan berkas kerja sementara wajib berada di dalam folder data khusus aplikasi (terpisah dari `Desktop`/`Documents`), divalidasi dengan `Path.resolve()` agar tetap di dalam batas folder tersebut, dan dibersihkan otomatis setelah pemindaian selesai (atau sesuai kebijakan retensi).
-   - Setiap *subprocess* wajib memakai `timeout` eksplisit dan membatasi ukuran *stdout/stderr* yang disimpan/diproses agar output jebakan tidak memicu kehabisan memori.
-   - Jangan menjadikan `/usr/bin/sandbox-exec` macOS sebagai pengaman tunggal atau syarat wajib karena Apple menandainya *deprecated*.
-6. **Pin & verifikasi versi biner *native*:**
-   - Catat versi biner yang dipakai pada hasil laporan (`<scanner> --version`) dan hindari mekanisme *auto-update* diam-diam.
-   - Arahkan instalasi hanya ke jalur resmi: formula inti Homebrew resmi (bukan *custom tap* tak dikenal) atau rilis resmi GitHub dengan verifikasi *checksum* SHA-256 dan tanda tangan Cosign/Sigstore bila tersedia. Jangan mengarang versi atau nilai *checksum*.
-   - **Pengecualian wajib Trivy:** Hindari rilis biner `v0.69.4` dan *custom tap* lama yang terdampak kompromi rantai pasok **CVE-2026-33634**. Gunakan rilis aman terbaru yang terverifikasi (`v0.77.0` per Desember 2026 atau lebih baru) dari formula inti Homebrew resmi atau rilis resmi GitHub bertanda tangan.
-7. **Kebersihan kredensial:**
-   - Token GitHub personal bersifat *read-only* publik dan hanya dibaca dari *environment variable* pada proses Collector, OpenSSF Scorecard, serta `gh attestation verify`.
-   - Jangan pernah meneruskan token GitHub ke *scanner* lain, menuliskannya di `AGENTS.md`, menampilkannya di halaman HTML/log, atau memasukkannya ke Git.
-8. **Penilaian *provenance*:** Absennya tanda tangan Cosign/attestation dinilai sebagai `WARNING` / sinyal risiko tambahan, **bukan** vonis otomatis *malware*.
+### A. Safe Native Scanning & Execution (No Docker)
+1. **No Docker dependency:** Do not add `Dockerfile`, `docker-compose`, Docker SDKs, or `docker run` invocations in Phase 1 or Phase 2.
+2. **Never execute target code:** Neither the application nor any scanner may run `npm install`, `pip install`, `cargo build`, `make`, README install scripts, or automated remediation on target repositories.
+3. **Safe Git cloning without hooks:** All `git clone` calls MUST pass `--config core.hooksPath=/dev/null`, disable automatic submodules, and use `subprocess.run(..., shell=False)` with explicit argument lists and `--` before URLs/paths. **Never** use `shell=True` or `curl | bash`.
+4. **Strict `FETCH` vs. `SCAN` separation & `env` sanitization:**
+   - Only repo cloning, GitHub metadata API calls, OpenSSF Scorecard, `gh attestation verify`, and advisory/YARA DB updates may access the network.
+   - Local code scanners MUST run in strict offline mode whenever supported—e.g., **`osv-scanner --offline`** (never `--offline-vulnerabilities` alone, which can trigger network dependency resolution). Keep DB updates (`--download-offline-databases`) as an explicit fetch/bootstrap step.
+   - Pass a minimal allowlisted `env` to every local scanner (strip `GITHUB_TOKEN`, API keys, cloud tokens, and other host secrets; retain only basic paths and controlled local cache directories).
+   - Never read, copy, or expose `~/.ssh`, `~/.aws`, `~/.git-credentials`, or the user's host `.env` to scanner processes.
+5. **Directory containment, `.git/` hygiene & resource limits:**
+   - All clones and temporary files MUST stay inside the dedicated application data directory (validated via `Path.resolve()`), outside `Desktop`/`Documents`, and be cleaned up automatically after scanning.
+   - Filesystem/capability/IaC scanners (such as `malcontent`, `opengrep`, `trivy`) MUST exclude `.git/` metadata so default Git hook samples are never reported as repository findings.
+   - Every subprocess MUST enforce an explicit `timeout` and cap captured `stdout`/`stderr` and report file sizes to prevent memory exhaustion.
+   - Do not rely on macOS `/usr/bin/sandbox-exec` as a mandatory or sole security boundary (deprecated by Apple).
+6. **Pinned & verified native binaries (Cross-OS):**
+   - Record exact binary versions (`<scanner> --version`) in assessment reports and avoid silent auto-updates.
+   - Install binaries only from official verified sources: pinned official GitHub releases with verified SHA-256 checksums via `bootstrap.py` (macOS/Linux/Windows) or official Homebrew core formulae (never unknown custom taps). Never fabricate versions or checksums.
+   - **Mandatory Trivy supply-chain exclusion:** Avoid Trivy `v0.69.4` and legacy custom taps impacted by **CVE-2026-33634**. Use only verified safe releases (`v0.77.0` or newer) from official signed GitHub releases or official Homebrew core.
+7. **Credential hygiene:**
+   - Public read-only `GITHUB_TOKEN` is read only from environment variables for Collector metadata, OpenSSF Scorecard, and `gh attestation verify`.
+   - Never pass `GITHUB_TOKEN` to offline scanners, write secrets into `AGENTS.md`, render them in HTML/logs, or commit them to Git. Always redact detected secret values (`--redact`) and host clone paths in findings and error tails.
+8. **Provenance assessment:** Missing Cosign signatures or attestations are recorded as risk signals/warnings, **never** as an automatic malware verdict.
 
-### B. Keamanan Khusus Aplikasi Web Lokal
-9. **Bind khusus localhost:** Server `uvicorn` wajib berjalan hanya pada `127.0.0.1` (jangan pernah `0.0.0.0`).
-10. **Validasi ketat URL GitHub (anti-SSRF & injection):**
-    - Terima hanya URL HTTPS dengan format `https://github.com/<owner>/<repo>` (opsional akhiran `.git` yang dinormalisasi) dan *ref/tag* opsional berkarakter aman (*allowlist regex*).
-    - Tolak protokol lain (`http://`, `file://`, `ssh://`, `git@`), alamat IP, `localhost`, *userinfo* (`user@`), serta karakter kontrol atau argumen yang diawali `-`.
-11. **Cegah XSS dari isi repo asing:**
-    - Pertahankan *autoescape* Jinja2 aktif; **dilarang** memakai filter `|safe` atau `Markup()` untuk menampilkan nama repo, path file, pesan error, maupun potongan kode temuan.
-    - Pada *vanilla JS*, **dilarang** memakai `innerHTML`, `outerHTML`, atau `insertAdjacentHTML` untuk data dari server/repo—selalu gunakan `textContent` dan pembuatan elemen DOM aman.
-    - Kirim header keamanan HTTP dasar: `Content-Security-Policy` ketat (tanpa skrip *inline* maupun sumber eksternal), `X-Content-Type-Options: nosniff`, dan `X-Frame-Options: DENY`.
-12. **Proteksi CSRF & *DNS rebinding*:** Validasi header `Host` dan `Origin` (hanya `127.0.0.1`/`localhost`) serta gunakan token CSRF sederhana pada semua aksi `POST` (mulai pemindaian, hapus riwayat).
-13. **Path traversal:** Pastikan semua akses file untuk pembersihan *clone*, pembacaan laporan, atau ekspor berada di dalam folder data khusus aplikasi (`Path.resolve()`).
+### B. Local Web Application Security
+9. **Localhost bind only:** `uvicorn` MUST bind strictly to `127.0.0.1` (never `0.0.0.0`).
+10. **Strict GitHub URL & ref validation (anti-SSRF & argument injection):**
+    - Accept only `https://github.com/<owner>/<repo>` (optional `.git` suffix normalized) and optional ref/tag matching a strict safe allowlist regex.
+    - Reject non-HTTPS schemes (`http://`, `file://`, `ssh://`, `git@`), IP addresses, `localhost`, userinfo (`user@`), control characters, and leading `-` arguments.
+11. **Prevent XSS from untrusted repositories:**
+    - Keep Jinja2 autoescape enabled; **never** use `|safe` or `Markup()` for repository names, file paths, error messages, or code snippets.
+    - In vanilla JS, **never** use `innerHTML`, `outerHTML`, or `insertAdjacentHTML` for server/repo data—always use `textContent` and safe DOM node APIs.
+    - Enforce strict HTTP security headers: strict `Content-Security-Policy` (no inline scripts/styles, no external sources), `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`.
+12. **CSRF, DNS rebinding & safe history deletion:**
+    - Validate `Host` and `Origin` headers (`127.0.0.1`/`localhost` only) and require valid CSRF tokens on all state-changing `POST` routes (start scan, single delete, bulk delete, delete all).
+    - Validate all assessment IDs and redirect query parameters (strict non-negative integers only; never reflect arbitrary query strings into banners).
+    - Protect active `QUEUED`/`RUNNING` assessments from deletion during Single Delete, Bulk Delete, and Delete All operations, and require explicit confirmation via an accessible `<dialog>` modal.
+13. **Path traversal protection:** Verify all filesystem paths for clone cleanup, report reads, and exports remain within the application data directory (`Path.resolve()`).
 
-## 5. Pembagian Peran Scanner (Hindari Duplikasi)
-- **OSV-Scanner:** Kerentanan *lockfile* utama (mode `--offline`).
-- **Syft + Grype:** Pembuatan SBOM (SPDX/CycloneDX) dan pencocokan CVE berbasis SBOM.
-- **Trivy:** Miskonfigurasi IaC (Dockerfile, Kubernetes, Terraform) melalui `trivy fs --scanners misconfig` (pemindaian *container image* opsional).
-- **Gitleaks:** Deteksi kredensial bocor di kode dan riwayat *commit* Git.
-- **zizmor & actionlint:** Validasi sintaks dan celah keamanan `.github/workflows`.
-- **Malcontent:** Analisis kapabilitas kode/biner (Mach-O, ELF, PE) dan *diff* perilaku antar rilis.
-- **GuardDog:** Deteksi indikator paket rantai pasok berbahaya (npm, PyPI, Go).
-- **Opengrep:** Pola SAST dan aturan YAML kustom (*eval*, *obfuscation*, akses path sensitif).
-- **AI-Assisted Analysis (Tahap 3):** Hanya mengirim ringkasan temuan yang sudah difilter + potongan kode berisiko ke Ollama lokal—**jangan** mengirim seluruh repositori.
+## 5. Scanner Role Division (Avoid Duplication)
+- **OSV-Scanner:** Primary lockfile/dependency vulnerability scanner (`--offline` mode).
+- **Syft + Grype:** SBOM generation (SPDX/CycloneDX) and SBOM-backed CVE correlation.
+- **Trivy:** IaC and Dockerfile misconfiguration scanning (`trivy fs --scanners misconfig`; container images optional).
+- **Gitleaks:** Redacted secret detection across repository files and Git history (with placeholder and keymap low-signal hints).
+- **zizmor & actionlint:** GitHub Actions workflow security audit and syntax validation (`.github/workflows`).
+- **Malcontent:** File/binary capability analysis (Mach-O, ELF, PE, scripts) and cross-release behavioral `diff`.
+- **GuardDog:** Ecosystem-specific supply-chain malware heuristics (npm, PyPI, Go).
+- **Opengrep:** Offline SAST with local curated YAML rules (backdoors, obfuscation, credential exfiltration).
+- **AI-Assisted Triage (Phase 3):** Filtered findings + high-risk snippets sent to local Ollama only—never the entire repo.
 
-## 6. Standar Kode, Testing & Quality Gate
-- **Manajemen lingkungan:** Gunakan *virtual environment* Python (`venv` atau `uv`) dengan dependensi terkunci.
-- **Unit & integration test (`pytest`):**
-  - Uji *parser* JSON/SARIF, normalizer, kalkulator *risk scoring*, dan *endpoint* FastAPI (`TestClient`) menggunakan *mock/fixture* lokal tanpa akses internet.
-  - Uji skenario gagal, *timeout*, atau biner tidak ditemukan untuk memastikan status tetap `ERROR`/`SKIPPED` (bukan `CLEAN`).
-- **Security invariant tests:** Wajib ada tes otomatis yang memverifikasi:
-  - Semua panggilan `git` dan *scanner* memakai `shell=False`, pemisah `--`, `core.hooksPath=/dev/null`, `timeout` eksplisit, dan tidak ada kode/perintah `docker` pada Tahap 1–2.
-  - `env` yang dikirim ke *scanner* lokal bersih dari `GITHUB_TOKEN` dan variabel rahasia tiruan lainnya.
-  - `osv-scanner` memakai flag `--offline` (bukan `--offline-vulnerabilities` saja).
-  - Validator URL menolak URL non-GitHub, `file://`, `http://`, IP, dan payload injeksi argumen.
-  - Render HTML melakukan *escaping* terhadap string XSS seperti `<script>alert(1)</script>` yang disisipkan pada nama repo atau temuan *mock*.
-- **Dilarang curang agar tes hijau:** Jangan menonaktifkan tes, menghapus *assertion*, menelan *exception* diam-diam, atau melonggarkan aturan keamanan.
-- **Konfigurasi rapi:** Sediakan `.env.example` tanpa rahasia; masukkan `.env`, file SQLite, dan folder *cache*/*clone* ke `.gitignore`.
-- **Verifikasi sebelum selesai:** Jalankan `pytest` (dan `ruff check .` jika tersedia) sebelum menyatakan pekerjaan selesai.
+## 6. Coding Standards, Testing & Quality Gates
+- **Environment management:** Use a Python virtual environment (`.venv` / `uv`) with locked dependencies.
+- **Unit & integration tests (`pytest`):**
+  - Test JSON/SARIF parsers, normalizers, probabilistic risk scoring (including exact CVSS v3.1 calculation, Noisy-OR bounds, and evidence gates), Executive Summary facets, selective scanning (`NOT_SELECTED`), history management (Bulk Delete / Delete All / active-job protection), and FastAPI endpoints (`TestClient`) using local offline mocks/fixtures.
+  - Test failure, timeout, and missing-binary scenarios to guarantee `ERROR`/`TIMEOUT`/`SKIPPED` (never `CLEAN`).
+- **Security & quality invariant tests:** Maintain automated tests verifying:
+  - All `git` and scanner invocations use `shell=False`, `--`, `core.hooksPath=/dev/null`, explicit `timeout`, and zero `docker` usage in Phase 1–2.
+  - Local scanner `env` is stripped of `GITHUB_TOKEN` and synthetic secret env vars.
+  - `osv-scanner` uses `--offline` (not `--offline-vulnerabilities` alone).
+  - URL validator rejects non-GitHub URLs, `file://`, `http://`, IPs, and argument-injection payloads.
+  - HTML templates escape XSS payloads (`<script>alert(1)</script>`) in repo names and mock findings.
+  - UI templates, reports, and scanner outputs remain 100% English (no Indonesian UI phrases, no `Non-Technical` label, no phase badge in header).
+- **No shortcuts to make tests pass:** Never disable tests, remove assertions, swallow exceptions silently, or relax security invariants.
+- **Clean configuration:** Provide a secret-free `.env.example`; keep `.env`, SQLite databases, and cache/clone directories in `.gitignore`.
+- **Pre-completion verification:** Run `.venv/bin/python -m ruff check . && .venv/bin/python -m pytest -q` before reporting any task complete.
 
-## 7. Alur Kerja Agent (Antigravity)
-- **Rencana sebelum eksekusi:** Untuk perubahan lintas beberapa file, tampilkan rencana ringkas terlebih dahulu sebelum menulis kode.
-- **Minta izin eksplisit sebelum:** menjalankan perintah di luar *sandbox*, memasang *tool* di host macOS (Homebrew, `uv`, Ollama, Lima), atau mengunduh biner *scanner*, database *advisory*, maupun bobot model AI berukuran besar.
-- **Hemat konteks:** Fokus hanya pada tahap yang diminta.
-- **Format laporan akhir tiap sesi:**
-  1. Daftar file yang dibuat/diubah.
-  2. Cara menjalankan aplikasi web lokal secara singkat (perintah start & URL `http://127.0.0.1:8000`).
-  3. Perintah tes yang dijalankan beserta hasilnya.
-  4. Daftar biner *scanner* yang diperlukan beserta status/versi lokalnya (atau hal yang belum terverifikasi).
-  5. Poin pemeriksaan manual singkat yang perlu ditinjau pengguna pada `/diff`.
+## 7. Agent Workflow (Antigravity)
+- **Plan before execution:** For multi-file changes, present a concise plan before editing code.
+- **Request explicit permission before:** running commands outside the sandbox, installing host tools (Homebrew, `uv`, Ollama, Lima), or downloading scanner binaries, advisory databases, or large AI model weights.
+- **Stay scoped & quota-efficient:** Focus strictly on the requested phase/items and batch verification commands cleanly.
+- **Required final report format for every session:**
+  1. List of created/modified files.
+  2. Short command to start the local web UI and URL (`http://127.0.0.1:8000`).
+  3. Test & lint commands executed with exact pass/fail results.
+  4. Required scanner binaries with local status/version (or items not yet verified).
+  5. Concise manual review checklist for `/diff`.
+EOF
