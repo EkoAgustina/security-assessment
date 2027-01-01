@@ -1,0 +1,51 @@
+rules:
+  - id: obfuscated-python-exec-decode
+    languages: [python]
+    severity: ERROR
+    message: >-
+      eval/exec invoked on encoded or compressed payloads (base64/zlib/marshal/hex),
+      a common pattern in obfuscated code or backdoors.
+    pattern-either:
+      - pattern: exec(base64.b64decode(...), ...)
+      - pattern: eval(base64.b64decode(...), ...)
+      - pattern: exec(zlib.decompress(...), ...)
+      - pattern: eval(zlib.decompress(...), ...)
+      - pattern: exec(marshal.loads(...), ...)
+      - pattern: eval(marshal.loads(...), ...)
+      - pattern: exec(bytes.fromhex(...), ...)
+      - pattern: eval(bytes.fromhex(...), ...)
+      - pattern: exec(codecs.decode(...), ...)
+      - pattern: eval(codecs.decode(...), ...)
+    metadata:
+      category: obfuscated-execution
+      confidence: HIGH
+
+  - id: obfuscated-js-eval-base64
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval or dynamic Function invoked on base64-decoded payloads (atob / Buffer.from),
+      a common pattern in obfuscated payloads or backdoors.
+    pattern-either:
+      - pattern: eval(atob(...))
+      - pattern: eval(Buffer.from($X, "base64").toString(...))
+      - pattern: new Function(atob(...))
+      - pattern: new Function(Buffer.from($X, "base64").toString(...))
+      - pattern: Function(atob(...))
+      - pattern: Function(Buffer.from($X, "base64").toString(...))
+    metadata:
+      category: obfuscated-execution
+      confidence: HIGH
+
+  - id: obfuscated-js-dynamic-function
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Dynamic Function constructor with concatenated or non-constant arguments;
+      review to confirm it does not execute obfuscated code.
+    pattern-either:
+      - pattern: new Function($A + $B)
+      - pattern: Function($A + $B)
+    metadata:
+      category: obfuscated-execution
+      confidence: MEDIUM

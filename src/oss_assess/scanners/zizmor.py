@@ -70,6 +70,9 @@ def _extract_path_from_key(key_obj: Any) -> str:
         if isinstance(local_obj, str) and local_obj.strip():
             return local_obj.strip()
         if isinstance(local_obj, dict):
+            verbatim = str(local_obj.get("verbatim_path") or "").strip()
+            if verbatim:
+                return verbatim
             given = str(local_obj.get("given_path") or "").strip()
             prefix = str(local_obj.get("prefix") or "").strip()
             if given:
@@ -79,8 +82,11 @@ def _extract_path_from_key(key_obj: Any) -> str:
             path_val = str(local_obj.get("path") or "").strip()
             if path_val:
                 return path_val
-    given_direct = str(key_obj.get("given_path") or "").strip()
-    return given_direct
+    for direct_key in ("verbatim_path", "given_path", "path"):
+        val = str(key_obj.get(direct_key) or "").strip()
+        if val:
+            return val
+    return ""
 
 
 def _extract_zizmor_file_path(
@@ -159,7 +165,7 @@ def parse_zizmor_json(
         return []
     payload = json.loads(stripped)
     if not isinstance(payload, list):
-        raise ValueError("Output JSON zizmor tidak berbentuk array.")
+        raise ValueError("zizmor JSON output must be an array.")
 
     findings: list[NormalizedFinding] = []
     seen_ids: set[str] = set()
@@ -244,12 +250,13 @@ class ZizmorAdapter(ScannerAdapter):
     name = "zizmor"
     binary_name = "zizmor"
     phase = ExecutionPhase.SCAN
-    ecosystem_requirement = "Repositori dengan .github/workflows/*.yml"
+    ecosystem_requirement = "Repositories with .github/workflows/*.yml"
+    description = "GitHub Actions security audit for workflow vulnerabilities (offline)"
     requires_github_token = False
 
     def skip_reason(self, profile: RepoProfile, settings: AppSettings) -> str | None:
         if not profile.has_github_workflows:
-            return "Repositori tidak memiliki file .github/workflows."
+            return "Repository has no .github/workflows files."
         return None
 
     def run(
@@ -273,7 +280,7 @@ class ZizmorAdapter(ScannerAdapter):
         if not binary_path:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Biner 'zizmor' belum terpasang di PATH.",
+                reason="Binary 'zizmor' is not installed in PATH or data_dir/bin.",
                 started_at=started_at,
             )
 
@@ -326,7 +333,7 @@ class ZizmorAdapter(ScannerAdapter):
             )
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"zizmor gagal ({detail})",
+                reason=f"zizmor failed ({detail})",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -343,7 +350,7 @@ class ZizmorAdapter(ScannerAdapter):
         except (json.JSONDecodeError, ValueError) as exc:
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"Gagal mem-parse output JSON zizmor: {exc}",
+                reason=f"Failed to parse zizmor JSON output: {exc}",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -354,9 +361,9 @@ class ZizmorAdapter(ScannerAdapter):
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,
-            reason=f"{len(findings)} temuan workflow ditemukan."
+            reason=f"{len(findings)} workflow findings detected."
             if findings
-            else "Tidak ada temuan workflow.",
+            else "No workflow security issues found.",
             binary_path=binary_path,
             binary_version=version,
             findings=findings,

@@ -40,7 +40,7 @@ def parse_scorecard_json(
     """Parse output JSON OpenSSF Scorecard ke skema temuan tunggal + rincian per-check."""
     payload = json.loads(raw_output)
     if not isinstance(payload, dict):
-        raise ValueError("Output JSON Scorecard tidak berbentuk objek.")
+        raise ValueError("Scorecard JSON output must be an object.")
 
     overall_score = payload.get("score")
     checks = payload.get("checks") or []
@@ -62,10 +62,10 @@ def parse_scorecard_json(
         evidence = "; ".join(str(d) for d in details[:5]) if isinstance(details, list) else ""
         if raw_score < 0:
             severity = Severity.INFO
-            title = f"{name}: tidak dapat dinilai (score {raw_score})"
+            title = f"{name}: unable to evaluate (score {raw_score})"
         else:
             severity = _score_to_severity(raw_score)
-            title = f"{name}: skor {raw_score}/10"
+            title = f"{name}: score {raw_score}/10"
         findings.append(
             NormalizedFinding(
                 finding_id=f"scorecard:{name}",
@@ -92,13 +92,14 @@ class ScorecardAdapter(ScannerAdapter):
     name = "scorecard"
     binary_name = "scorecard"
     phase = ExecutionPhase.FETCH
-    ecosystem_requirement = "Semua repositori GitHub publik (butuh GITHUB_TOKEN)"
+    ecosystem_requirement = "Public GitHub repositories (requires GITHUB_TOKEN)"
+    description = "OpenSSF supply-chain maintenance and security posture checks"
     requires_github_token = True
     version_args = ("version",)
 
     def skip_reason(self, profile: RepoProfile, settings: AppSettings) -> str | None:
         if not settings.github_token:
-            return "GITHUB_TOKEN belum diset; OpenSSF Scorecard ditandai SKIPPED."
+            return "GITHUB_TOKEN is not set; OpenSSF Scorecard marked SKIPPED."
         return None
 
     def run(
@@ -114,7 +115,7 @@ class ScorecardAdapter(ScannerAdapter):
         if not binary_path:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Biner 'scorecard' belum terpasang di PATH.",
+                reason="Binary 'scorecard' is not installed in PATH or data_dir/bin.",
                 started_at=started_at,
             )
 
@@ -172,7 +173,7 @@ class ScorecardAdapter(ScannerAdapter):
             )
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"Scorecard gagal ({detail})",
+                reason=f"Scorecard failed ({detail})",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -185,7 +186,7 @@ class ScorecardAdapter(ScannerAdapter):
         except (json.JSONDecodeError, ValueError) as exc:
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"Gagal mem-parse output JSON Scorecard: {exc}",
+                reason=f"Failed to parse Scorecard JSON output: {exc}",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -193,11 +194,11 @@ class ScorecardAdapter(ScannerAdapter):
                 started_at=started_at,
             )
 
-        score_note = f"Skor keseluruhan: {overall_score}/10." if overall_score is not None else ""
+        score_note = f"Overall score: {overall_score}/10." if overall_score is not None else ""
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,
-            reason=score_note or "Scorecard selesai.",
+            reason=score_note or "Scorecard completed.",
             binary_path=binary_path,
             binary_version=version,
             findings=findings,

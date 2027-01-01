@@ -58,49 +58,49 @@ def _has_control_chars(value: str) -> bool:
 
 
 def validate_github_url(raw_url: str, raw_ref: str | None = None) -> ParsedRepo:
-    """Validasi ketat URL repositori GitHub dan ref/tag opsional."""
+    """Strictly validate GitHub repository URL and optional ref/tag."""
     if not isinstance(raw_url, str):
-        raise SecurityError("URL repositori harus berupa teks.")
+        raise SecurityError("Repository URL must be text.")
     if _has_control_chars(raw_url):
-        raise SecurityError("URL repositori mengandung karakter kontrol tidak valid.")
+        raise SecurityError("Repository URL contains invalid control characters.")
 
     url = raw_url.strip()
     if not url:
-        raise SecurityError("URL repositori tidak boleh kosong.")
+        raise SecurityError("Repository URL cannot be empty.")
     if len(url) > 512:
-        raise SecurityError("URL repositori terlalu panjang.")
+        raise SecurityError("Repository URL is too long.")
     if _has_control_chars(url) or any(ch.isspace() for ch in url):
-        raise SecurityError("URL repositori mengandung spasi atau karakter kontrol tidak valid.")
+        raise SecurityError("Repository URL contains whitespace or invalid control characters.")
     if url.startswith("-"):
-        raise SecurityError("URL repositori tidak boleh diawali tanda '-'.")
+        raise SecurityError("Repository URL must not start with '-'.")
     if "\\" in url:
-        raise SecurityError("URL repositori tidak boleh mengandung backslash.")
+        raise SecurityError("Repository URL must not contain backslashes.")
 
     parts = urlsplit(url)
     if parts.scheme != "https":
-        raise SecurityError("Hanya protokol HTTPS yang diizinkan (https://github.com/owner/repo).")
+        raise SecurityError("Only HTTPS protocol is allowed (https://github.com/owner/repo).")
     if parts.username or parts.password or "@" in parts.netloc:
-        raise SecurityError("URL tidak boleh mengandung kredensial/userinfo.")
+        raise SecurityError("URL must not contain credentials or userinfo.")
     if parts.port is not None:
-        raise SecurityError("Port kustom tidak diizinkan pada URL GitHub.")
+        raise SecurityError("Custom ports are not allowed in GitHub URLs.")
     if parts.query or parts.fragment:
-        raise SecurityError("Query string dan fragment tidak diizinkan pada URL GitHub.")
+        raise SecurityError("Query strings and fragments are not allowed in GitHub URLs.")
 
     hostname = (parts.hostname or "").lower()
     if hostname != "github.com":
-        raise SecurityError("Hanya domain github.com yang diizinkan.")
+        raise SecurityError("Only the github.com domain is allowed.")
 
     match = GITHUB_PATH_RE.fullmatch(parts.path)
     if not match:
-        raise SecurityError("Format URL harus https://github.com/<owner>/<repo>.")
+        raise SecurityError("URL format must be https://github.com/<owner>/<repo>.")
 
     owner, repo = match.group(1), match.group(2)
     if repo.endswith(".git"):
         repo = repo[:-4]
     if not repo or repo in {".", ".."} or repo.startswith("-") or repo.endswith("."):
-        raise SecurityError("Nama repositori tidak valid.")
+        raise SecurityError("Invalid repository name.")
     if owner in {".", ".."} or owner.startswith("-") or owner.endswith("."):
-        raise SecurityError("Nama pemilik repositori tidak valid.")
+        raise SecurityError("Invalid repository owner name.")
 
     ref = validate_git_ref(raw_ref)
     display_url = f"https://github.com/{owner}/{repo}"
@@ -115,35 +115,35 @@ def validate_github_url(raw_url: str, raw_ref: str | None = None) -> ParsedRepo:
 
 
 def validate_git_ref(raw_ref: str | None) -> str | None:
-    """Validasi ref/tag/branch opsional berdasarkan allowlist karakter aman."""
+    """Validate optional ref/tag/branch against a strict character allowlist."""
     if raw_ref is None:
         return None
     if _has_control_chars(raw_ref):
-        raise SecurityError("Ref/tag mengandung karakter kontrol tidak valid.")
+        raise SecurityError("Ref/tag contains invalid control characters.")
     ref = raw_ref.strip()
     if not ref:
         return None
     if _has_control_chars(ref) or any(ch.isspace() for ch in ref):
-        raise SecurityError("Ref/tag mengandung spasi atau karakter kontrol tidak valid.")
+        raise SecurityError("Ref/tag contains whitespace or invalid control characters.")
     if ref.startswith("-") or ref.startswith("/") or ref.endswith("/") or ref.endswith("."):
-        raise SecurityError("Format ref/tag tidak valid.")
+        raise SecurityError("Invalid ref/tag format.")
     if ".." in ref or "//" in ref or "@{" in ref or ref.endswith(".lock"):
-        raise SecurityError("Ref/tag mengandung pola yang tidak diizinkan.")
+        raise SecurityError("Ref/tag contains disallowed patterns.")
     if not SAFE_REF_RE.fullmatch(ref):
-        raise SecurityError("Ref/tag hanya boleh berisi huruf, angka, '.', '_', '-', dan '/'.")
+        raise SecurityError(
+            "Ref/tag may only contain letters, digits, '.', '_', '-', and '/'."
+        )
     return ref
 
 
 def ensure_within_base(target: Path, base_dir: Path, *, allow_equal: bool = False) -> Path:
-    """Pastikan path berada di dalam base_dir setelah resolve()."""
+    """Ensure target path remains within base_dir after resolve()."""
     resolved_base = base_dir.resolve()
     resolved_target = target.resolve()
     if not resolved_target.is_relative_to(resolved_base):
-        raise SecurityError(
-            f"Path berada di luar batas direktori yang diizinkan: {resolved_target}"
-        )
+        raise SecurityError(f"Path is outside the allowed directory boundary: {resolved_target}")
     if not allow_equal and resolved_target == resolved_base:
-        raise SecurityError("Path target tidak boleh sama dengan direktori dasar.")
+        raise SecurityError("Target path must not equal the base directory.")
     return resolved_target
 
 

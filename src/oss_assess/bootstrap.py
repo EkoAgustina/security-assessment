@@ -30,9 +30,9 @@ from oss_assess.config import AppSettings
 from oss_assess.osv_db import download_offline_databases
 from oss_assess.subprocess_runner import CommandResult
 
-MAX_DOWNLOAD_BYTES = 150 * 1024 * 1024
-MAX_BINARY_BYTES = 150 * 1024 * 1024
-DOWNLOAD_TIMEOUT_SECONDS = 120
+MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024
+MAX_BINARY_BYTES = 250 * 1024 * 1024
+DOWNLOAD_TIMEOUT_SECONDS = 300
 STREAM_CHUNK_BYTES = 64 * 1024
 MANIFEST_FILENAME = ".bootstrap-manifest.json"
 DEFAULT_OSV_ECOSYSTEMS: tuple[str, ...] = ("npm", "crates.io")
@@ -54,13 +54,20 @@ class ToolAsset:
     archive_format: str
     target_name: str
     optional: bool = False
+    companion_files: tuple[str, ...] = ()
 
     @property
     def url(self) -> str:
         return f"https://github.com/{self.repo}/releases/download/{self.version}/{self.asset_name}"
 
 
-TOOL_INSTALL_ORDER: tuple[str, ...] = ("osv-scanner", "gitleaks", "actionlint", "scorecard")
+TOOL_INSTALL_ORDER: tuple[str, ...] = (
+    "osv-scanner",
+    "gitleaks",
+    "actionlint",
+    "opengrep",
+    "scorecard",
+)
 
 _RAW_SPECS: dict[str, dict[str, object]] = {
     "osv-scanner": {
@@ -192,6 +199,52 @@ _RAW_SPECS: dict[str, dict[str, object]] = {
             ),
         },
     },
+    "opengrep": {
+        "version": "v2.3.0",
+        "repo": "opengrep/opengrep",
+        "optional": False,
+        "allow_missing_platform": True,
+        "assets": {
+            ("darwin", "arm64"): (
+                "opengrep_osx_arm64",
+                "c402e38a0c79ce4bc5c809a4fa32763a88177917e8fdb55a6f92da1603ffa8ce",
+                "raw",
+                "opengrep",
+            ),
+            ("darwin", "amd64"): (
+                "opengrep_osx_x86",
+                "335c2640a4467d5c19793385fdeb384a9637d012cfece3830d59d5173eb71e16",
+                "raw",
+                "opengrep",
+            ),
+            ("linux", "arm64"): (
+                "opengrep_linux_aarch64",
+                "421c14870117f5d49d39ff9b0b1104a66b43ab377b7f6e314ad39271fd1d48cd",
+                "raw",
+                "opengrep",
+            ),
+            ("linux", "amd64"): (
+                "opengrep_linux_x86",
+                "d4bbf1f13eb9d56aca7b4d61a1976fa81008bfe948745852c9d42f93053e9f07",
+                "raw",
+                "opengrep",
+            ),
+            ("windows", "amd64"): (
+                "opengrep_windows_x86.zip",
+                "2797585b44669ebeaa91507abf8604fbeef75c7621fc9a036b9be1c1376270ba",
+                "zip",
+                "opengrep.exe",
+                (
+                    "libgcc_s_seh-1.dll",
+                    "libgmp-10.dll",
+                    "libpcre2-8-0.dll",
+                    "libstdc++-6.dll",
+                    "libwinpthread-1.dll",
+                    "libzstd-1.dll",
+                ),
+            ),
+        },
+    },
     "scorecard": {
         "version": "v5.7.0",
         "repo": "ossf/scorecard",
@@ -246,8 +299,15 @@ def _build_release_catalog() -> dict[str, dict[tuple[str, str], ToolAsset]]:
         optional = bool(spec["optional"])
         raw_assets = spec["assets"]
         assert isinstance(raw_assets, dict)
-        catalog[tool_name] = {
-            key: ToolAsset(
+        tool_entries: dict[tuple[str, str], ToolAsset] = {}
+        for key, entry in raw_assets.items():
+            if len(entry) == 5:
+                asset_name, sha256, archive_format, target_name, companions = entry
+                companion_files = tuple(companions)
+            else:
+                asset_name, sha256, archive_format, target_name = entry
+                companion_files = ()
+            tool_entries[key] = ToolAsset(
                 tool=tool_name,
                 version=version,
                 repo=repo,
@@ -256,13 +316,16 @@ def _build_release_catalog() -> dict[str, dict[tuple[str, str], ToolAsset]]:
                 archive_format=archive_format,
                 target_name=target_name,
                 optional=optional,
+                companion_files=companion_files,
             )
-            for key, (asset_name, sha256, archive_format, target_name) in raw_assets.items()
-        }
+        catalog[tool_name] = tool_entries
     return catalog
 
 
 RELEASE_CATALOG: dict[str, dict[tuple[str, str], ToolAsset]] = _build_release_catalog()
+ALLOW_MISSING_PLATFORM_TOOLS: frozenset[str] = frozenset(
+    name for name, spec in _RAW_SPECS.items() if bool(spec.get("allow_missing_platform", False))
+)
 
 
 def detect_platform(
@@ -309,6 +372,8 @@ def select_assets(
         tool_map = RELEASE_CATALOG[tool_name]
         asset = tool_map.get((os_name, arch))
         if asset is None:
+            if tool_name in ALLOW_MISSING_PLATFORM_TOOLS:
+                continue
             raise BootstrapError(
                 f"Aset untuk '{tool_name}' tidak tersedia pada platform ({os_name}, {arch})."
             )
@@ -316,6 +381,24 @@ def select_assets(
             continue
         selected.append(asset)
     return selected
+
+
+def missing_platform_tools(
+    os_name: str,
+    arch: str,
+    *,
+    with_scorecard: bool = False,
+) -> list[str]:
+    """Kembalikan daftar tool (yang mengizinkan absen) tanpa aset pada platform ini."""
+    missing: list[str] = []
+    for tool_name in TOOL_INSTALL_ORDER:
+        if tool_name not in ALLOW_MISSING_PLATFORM_TOOLS:
+            continue
+        if bool(_RAW_SPECS[tool_name].get("optional", False)) and not with_scorecard:
+            continue
+        if (os_name, arch) not in RELEASE_CATALOG[tool_name]:
+            missing.append(tool_name)
+    return missing
 
 
 def validate_download_url(url: str) -> str:
@@ -477,15 +560,18 @@ def _extract_from_tar_gz(
         raise BootstrapError(f"Arsip tar.gz rusak atau tidak valid: {exc}") from exc
 
 
-def _extract_from_zip(
+def _extract_from_zip_files(
     archive_path: Path,
-    target_name: str,
-    dest_path: Path,
+    expected_names: Sequence[str],
+    staging_dir: Path,
     *,
+    tool_prefix: str,
     max_bytes: int = MAX_BINARY_BYTES,
-) -> None:
-    """Ekstrak persis 1 file reguler bernama `target_name` dari `.zip` tanpa `extractall()`."""
-    matches: list[zipfile.ZipInfo] = []
+) -> dict[str, Path]:
+    """Ekstrak tepat 1 file reguler untuk setiap nama di `expected_names` tanpa `extractall()`."""
+    unique_names = tuple(dict.fromkeys(expected_names))
+    matches: dict[str, list[zipfile.ZipInfo]] = {name: [] for name in unique_names}
+    staged_paths: dict[str, Path] = {}
     try:
         with zipfile.ZipFile(archive_path, mode="r") as zf:
             for info in zf.infolist():
@@ -502,23 +588,64 @@ def _extract_from_zip(
                     raise BootstrapError(
                         f"Arsip zip mengandung entry non-reguler yang ditolak: {info.filename!r}"
                     )
-                if basename == target_name:
-                    matches.append(info)
+                if basename in matches:
+                    matches[basename].append(info)
 
-            if len(matches) != 1:
-                raise BootstrapError(
-                    f"Diharapkan tepat 1 biner '{target_name}' di arsip, ditemukan {len(matches)}."
-                )
-            chosen = matches[0]
-            if chosen.file_size > max_bytes:
-                raise BootstrapError(
-                    f"Ukuran biner '{target_name}' ({chosen.file_size} byte) "
-                    f"melebihi batas {max_bytes}."
-                )
-            with zf.open(chosen, "r") as src_fh, dest_path.open("wb") as out_fh:
-                _copy_bounded_stream(src_fh, out_fh, max_bytes=max_bytes)
+            total_declared = 0
+            for name in unique_names:
+                found = matches[name]
+                if len(found) != 1:
+                    raise BootstrapError(
+                        f"Diharapkan tepat 1 berkas '{name}' di arsip zip, ditemukan {len(found)}."
+                    )
+                total_declared += found[0].file_size
+                if total_declared > max_bytes:
+                    raise BootstrapError(
+                        f"Total ukuran hasil ekstraksi ({total_declared} byte) "
+                        f"melebihi batas {max_bytes}."
+                    )
+
+            total_written = 0
+            for name in unique_names:
+                chosen = matches[name][0]
+                remaining = max_bytes - total_written
+                if remaining < 0:
+                    raise BootstrapError(
+                        f"Ukuran data melebihi batas keamanan ({max_bytes} byte)."
+                    )
+                st_fd, st_name = tempfile.mkstemp(dir=staging_dir, prefix=f".{tool_prefix}.bin.")
+                os.close(st_fd)
+                stage_path = Path(st_name)
+                staged_paths[name] = stage_path
+                with zf.open(chosen, "r") as src_fh, stage_path.open("wb") as out_fh:
+                    total_written += _copy_bounded_stream(src_fh, out_fh, max_bytes=remaining)
     except zipfile.BadZipFile as exc:
+        for path in staged_paths.values():
+            path.unlink(missing_ok=True)
         raise BootstrapError(f"Arsip zip rusak atau tidak valid: {exc}") from exc
+    except Exception:
+        for path in staged_paths.values():
+            path.unlink(missing_ok=True)
+        raise
+    return staged_paths
+
+
+def _extract_from_zip(
+    archive_path: Path,
+    target_name: str,
+    dest_path: Path,
+    *,
+    max_bytes: int = MAX_BINARY_BYTES,
+) -> None:
+    """Ekstrak persis 1 file reguler bernama `target_name` dari `.zip` tanpa `extractall()`."""
+    staged = _extract_from_zip_files(
+        archive_path,
+        (target_name,),
+        dest_path.parent,
+        tool_prefix="zip",
+        max_bytes=max_bytes,
+    )
+    os.replace(staged[target_name], dest_path)
 
 
 def _load_manifest(bin_dir: Path) -> dict[str, dict[str, str]]:
@@ -561,6 +688,9 @@ def _is_already_installed(
     target_path = bin_dir / asset.target_name
     if not target_path.is_file():
         return False
+    for companion in asset.companion_files:
+        if not (bin_dir / companion).is_file():
+            return False
     entry = manifest.get(asset.tool)
     if not entry:
         return False
@@ -579,8 +709,9 @@ def install_tool_asset(
     os_name: str,
     force: bool = False,
     downloader: Callable[[str, Path], str] = download_file,
+    max_binary_bytes: int = MAX_BINARY_BYTES,
 ) -> str:
-    """Pasang 1 biner terpin secara atomik; kembalikan `'installed'` atau `'skipped'`."""
+    """Pasang 1 biner terpin (+ companion_files bila ada) secara atomik."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     manifest = _load_manifest(bin_dir)
     if not force and _is_already_installed(bin_dir, asset, manifest):
@@ -589,7 +720,7 @@ def install_tool_asset(
     dl_fd, dl_name = tempfile.mkstemp(dir=bin_dir, prefix=f".{asset.tool}.dl.")
     os.close(dl_fd)
     dl_path: Path | None = Path(dl_name)
-    stage_path: Path | None = None
+    staged_files: dict[str, Path] = {}
 
     try:
         assert dl_path is not None
@@ -601,28 +732,41 @@ def install_tool_asset(
             )
 
         if asset.archive_format == "raw":
-            staged = dl_path
-        elif asset.archive_format in {"tar.gz", "zip"}:
+            if asset.companion_files:
+                raise BootstrapError("Format 'raw' tidak mendukung companion_files.")
+            staged_files[asset.target_name] = dl_path
+        elif asset.archive_format == "tar.gz":
+            if asset.companion_files:
+                raise BootstrapError("Format 'tar.gz' tidak mendukung companion_files.")
             st_fd, st_name = tempfile.mkstemp(dir=bin_dir, prefix=f".{asset.tool}.bin.")
             os.close(st_fd)
             stage_path = Path(st_name)
-            if asset.archive_format == "tar.gz":
-                _extract_from_tar_gz(dl_path, asset.target_name, stage_path)
-            else:
-                _extract_from_zip(dl_path, asset.target_name, stage_path)
-            staged = stage_path
+            staged_files[asset.target_name] = stage_path
+            _extract_from_tar_gz(
+                dl_path, asset.target_name, stage_path, max_bytes=max_binary_bytes
+            )
+        elif asset.archive_format == "zip":
+            expected_names = (asset.target_name, *asset.companion_files)
+            staged_files = _extract_from_zip_files(
+                dl_path,
+                expected_names,
+                bin_dir,
+                tool_prefix=asset.tool,
+                max_bytes=max_binary_bytes,
+            )
         else:
             raise BootstrapError(f"Format arsip tidak dikenal: {asset.archive_format!r}")
 
         if os_name != "windows" and sys.platform != "win32":
-            os.chmod(staged, 0o755)
+            os.chmod(staged_files[asset.target_name], 0o755)
 
-        target_path = bin_dir / asset.target_name
-        os.replace(staged, target_path)
-        if staged == dl_path:
-            dl_path = None
-        elif staged == stage_path:
-            stage_path = None
+        # Pasang companion_files dulu lalu target binary secara atomik
+        install_sequence = (*asset.companion_files, asset.target_name)
+        for filename in install_sequence:
+            src_tmp = staged_files.pop(filename)
+            os.replace(src_tmp, bin_dir / filename)
+            if src_tmp == dl_path:
+                dl_path = None
 
         manifest[asset.tool] = {
             "version": asset.version,
@@ -635,8 +779,9 @@ def install_tool_asset(
     finally:
         if dl_path is not None and dl_path.exists():
             dl_path.unlink(missing_ok=True)
-        if stage_path is not None and stage_path.exists():
-            stage_path.unlink(missing_ok=True)
+        for leftover in staged_files.values():
+            if leftover.exists():
+                leftover.unlink(missing_ok=True)
 
 
 def _missing_osv_ecosystems(
@@ -675,6 +820,7 @@ def run_bootstrap(
         bin_dir.expanduser().resolve() if bin_dir is not None else active_settings.bin_dir
     )
     assets = select_assets(os_name, arch, with_scorecard=with_scorecard)
+    unavailable_tools = missing_platform_tools(os_name, arch, with_scorecard=with_scorecard)
     existing_manifest = _load_manifest(target_bin_dir) if target_bin_dir.exists() else {}
 
     tool_results: dict[str, str] = {}
@@ -688,6 +834,11 @@ def run_bootstrap(
             action = "skip (sudah terpasang)" if would_skip else "unduh & verifikasi SHA-256"
             tool_results[asset.tool] = "would-skip" if would_skip else "would-install"
             print(f"  - {asset.tool} {asset.version}: {action} <- {asset.url}")
+        for tool_name in unavailable_tools:
+            tool_results[tool_name] = "unavailable"
+            print(
+                f"  - {tool_name}: belum tersedia untuk platform {os_name}/{arch} (dilewati)."
+            )
         if skip_osv_db:
             osv_status = "skipped (--skip-osv-db)"
         else:
@@ -721,6 +872,13 @@ def run_bootstrap(
         label = "terpasang" if status == "installed" else "dilewati (sudah sesuai manifest)"
         installed_path = target_bin_dir / asset.target_name
         print(f"[bootstrap] {asset.tool} {asset.version}: {label} ({installed_path})")
+
+    for tool_name in unavailable_tools:
+        tool_results[tool_name] = "unavailable"
+        print(
+            f"[bootstrap] Catatan: {tool_name} belum tersedia di rilis resmi untuk "
+            f"platform {os_name}/{arch} (dilewati)."
+        )
 
     if skip_osv_db:
         osv_status = "skipped"

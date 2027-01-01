@@ -1,4 +1,4 @@
-"""Skema data normalisasi tunggal untuk Tahap 1."""
+"""Unified normalized data schema for security assessments."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ class ScannerStatus(StrEnum):
     PASS = "PASS"
     FINDINGS = "FINDINGS"
     SKIPPED = "SKIPPED"
+    NOT_SELECTED = "NOT_SELECTED"
     ERROR = "ERROR"
     TIMEOUT = "TIMEOUT"
 
@@ -90,6 +91,7 @@ class ScannerAvailability(BaseModel):
     binary_name: str
     phase: ExecutionPhase
     ecosystem_requirement: str
+    description: str = ""
     requires_github_token: bool = False
     available: bool = False
     binary_path: str | None = None
@@ -116,7 +118,7 @@ class ScannerRunResult(BaseModel):
 class RiskSummary(BaseModel):
     risk_score: int = 0
     risk_level: RiskLevel = RiskLevel.INCOMPLETE
-    verdict_label: str = "Belum Lengkap — Perlu Pengecekan Manual"
+    verdict_label: str = "Incomplete — Manual Review Required"
     is_partial_score: bool = True
     coverage_complete: bool = False
     total_findings: int = 0

@@ -80,9 +80,9 @@ def clone_repository(
 
     git_binary = resolve_binary("git")
     if not git_binary:
-        raise CollectionError("Biner 'git' tidak ditemukan di PATH.")
+        raise CollectionError("Binary 'git' was not found in PATH.")
 
-    # GITHUB_TOKEN sengaja TIDAK diteruskan ke proses git clone
+    # GITHUB_TOKEN is intentionally NOT forwarded to git clone
     clean_env = sanitize_env(
         cache_dir=settings.cache_dir,
         include_github_token=False,
@@ -98,15 +98,15 @@ def clone_repository(
     if result.timed_out:
         cleanup_clone_dir(safe_dest, settings.clones_dir)
         raise CollectionError(
-            f"git clone melewati batas timeout ({settings.clone_timeout_seconds} detik)."
+            f"git clone exceeded timeout ({settings.clone_timeout_seconds}s)."
         )
     if result.not_found or result.error_message:
         cleanup_clone_dir(safe_dest, settings.clones_dir)
-        raise CollectionError(result.error_message or "git clone gagal dijalankan.")
+        raise CollectionError(result.error_message or "Failed to execute git clone.")
     if result.returncode != 0:
         cleanup_clone_dir(safe_dest, settings.clones_dir)
         detail = result.stderr.strip() or result.stdout.strip() or f"exit code {result.returncode}"
-        raise CollectionError(f"git clone gagal: {detail[:500]}")
+        raise CollectionError(f"git clone failed: {detail[:500]}")
 
     return safe_dest
 
@@ -141,7 +141,7 @@ def fetch_github_metadata(
         msg = redact_secrets(f"GitHub API HTTP {exc.code}", extra_secrets)
         return {}, "ERROR", msg
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        msg = redact_secrets(f"Gagal mengambil metadata GitHub: {exc}", extra_secrets)
+        msg = redact_secrets(f"Failed to fetch GitHub metadata: {exc}", extra_secrets)
         return {}, "ERROR", msg
 
     metadata = {
@@ -155,7 +155,7 @@ def fetch_github_metadata(
         "license": (payload.get("license") or {}).get("spdx_id"),
         "pushed_at": payload.get("pushed_at"),
     }
-    return metadata, "OK", "Metadata publik GitHub berhasil diambil."
+    return metadata, "OK", "Public GitHub metadata fetched successfully."
 
 
 def inspect_repository(repo_dir: Path, *, max_files_scanned: int = 50000) -> RepoProfile:

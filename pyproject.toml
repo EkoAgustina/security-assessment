@@ -30,7 +30,11 @@ oss-assess = "oss_assess.main:run"
 where = ["src"]
 
 [tool.setuptools.package-data]
-oss_assess = ["frontend/templates/*.html", "frontend/static/*"]
+oss_assess = [
+    "frontend/templates/*.html",
+    "frontend/static/*",
+    "rules/opengrep/*.yaml",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

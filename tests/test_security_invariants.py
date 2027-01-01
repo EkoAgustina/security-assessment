@@ -303,3 +303,35 @@ def test_resolve_binary_priority_and_strict_validation(monkeypatch, tmp_path: Pa
     bin_in_venv.unlink()
     found_sys = subprocess_runner.resolve_binary("demo-scanner")
     assert found_sys is not None and Path(found_sys).resolve() == bin_in_sys.resolve()
+
+
+def test_opengrep_and_malcontent_security_invariants() -> None:
+    from oss_assess.scanners import build_stage1_scanners
+
+    names = [adapter.name for adapter in build_stage1_scanners()]
+    assert "opengrep" in names
+    assert "malcontent" in names
+
+    og_src = (SRC_ROOT / "scanners" / "opengrep.py").read_text(encoding="utf-8")
+    assert "--config auto" not in og_src
+    assert '"auto"' not in og_src
+    assert "--metrics" not in og_src
+    assert "--disable-version-check" not in og_src
+    assert '"--config"' in og_src
+    assert '"--"' in og_src
+
+    rules_dir = SRC_ROOT / "rules" / "opengrep"
+    expected_rules = {
+        "supply_chain_backdoor.yaml",
+        "obfuscated_execution.yaml",
+        "credential_exfiltration.yaml",
+    }
+    found_rules = {p.name for p in rules_dir.glob("*.yaml")}
+    assert expected_rules.issubset(found_rules)
+
+    mal_src = (SRC_ROOT / "scanners" / "malcontent.py").read_text(encoding="utf-8")
+    assert 'binary_name = "mal"' in mal_src
+    assert "--image" not in mal_src
+    assert "--processes" not in mal_src
+    assert '"analyze"' in mal_src
+    assert '"--"' in mal_src

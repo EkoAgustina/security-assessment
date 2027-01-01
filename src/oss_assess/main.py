@@ -1,11 +1,11 @@
-"""Entrypoint FastAPI & uvicorn (bind khusus 127.0.0.1) untuk Tahap 1."""
+"""FastAPI & uvicorn entrypoint (localhost-only bind on 127.0.0.1)."""
 
 from __future__ import annotations
 
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import uvicorn
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -16,7 +16,7 @@ from fastapi.templating import Jinja2Templates
 from oss_assess.config import DEFAULT_BIND_HOST, DEFAULT_BIND_PORT, AppSettings
 from oss_assess.db import AssessmentStore
 from oss_assess.report import render_json_report, render_markdown_report
-from oss_assess.scanners import collect_scanner_availability
+from oss_assess.scanners import build_stage1_scanners, collect_scanner_availability
 from oss_assess.security import (
     SecurityError,
     generate_csrf_token,
@@ -39,7 +39,7 @@ SEVERITY_ORDER = {"CRITICAL": 1, "HIGH": 2, "MEDIUM": 3, "LOW": 4, "INFO": 5}
 
 
 def _compute_top_osv_packages(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Hitung ringkasan paket terdampak bila temuan OSV-Scanner > 10."""
+    """Summarize top affected packages when OSV-Scanner reports more than 10 findings."""
     osv_findings = [f for f in findings if f.get("scanner") == "osv-scanner"]
     if len(osv_findings) <= 10:
         return []
@@ -67,7 +67,7 @@ def _compute_top_osv_packages(findings: list[dict[str, Any]]) -> list[dict[str, 
 
 
 def _compute_category_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
-    """Hitung jumlah temuan per tombol filter cepat kategori."""
+    """Compute finding counts for quick category filter chips."""
     return {
         "all": len(findings),
         "crit_high": sum(
@@ -76,12 +76,39 @@ def _compute_category_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
         "secrets": sum(1 for f in findings if f.get("scanner") == "gitleaks"),
         "ci": sum(1 for f in findings if f.get("scanner") in {"zizmor", "actionlint"}),
         "deps": sum(1 for f in findings if f.get("scanner") == "osv-scanner"),
+        "code": sum(1 for f in findings if f.get("scanner") in {"opengrep", "malcontent"}),
     }
+
+
+def _parse_nonneg_int(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped or not (stripped.isascii() and stripped.isdigit()):
+        return None
+    value = int(stripped)
+    return value if value >= 0 else None
+
+
+def _build_history_notice(deleted_raw: str | None, skipped_raw: str | None) -> str | None:
+    deleted = _parse_nonneg_int(deleted_raw)
+    skipped = _parse_nonneg_int(skipped_raw)
+    if deleted is None and skipped is None:
+        return None
+    d = deleted or 0
+    s = skipped or 0
+    if d > 0 and s > 0:
+        return f"Deleted {d} assessment(s); {s} active assessment(s) skipped."
+    if d > 0:
+        return f"Deleted {d} assessment(s)."
+    if s > 0:
+        return f"No assessments deleted; {s} active assessment(s) skipped."
+    return None
 
 
 def _validate_assessment_id(assessment_id: str) -> str:
     if not ASSESSMENT_ID_RE.fullmatch(assessment_id):
-        raise HTTPException(status_code=400, detail="ID asesmen tidak valid.")
+        raise HTTPException(status_code=400, detail="Invalid assessment ID.")
     return assessment_id
 
 
@@ -98,7 +125,7 @@ def _set_csrf_cookie(response: Response, token: str) -> None:
         value=token,
         httponly=True,
         samesite="strict",
-        secure=False,  # Aplikasi lokal berjalan di http://127.0.0.1
+        secure=False,  # Local application runs on http://127.0.0.1
         path="/",
     )
 
@@ -108,17 +135,19 @@ def _check_csrf(request: Request, submitted_token: str | None) -> None:
     header_token = request.headers.get("x-csrf-token")
     candidate = submitted_token or header_token
     if not verify_csrf_token(cookie_token, candidate):
-        raise HTTPException(status_code=403, detail="Token CSRF tidak valid atau tidak ada.")
+        raise HTTPException(status_code=403, detail="Invalid or missing CSRF token.")
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
-    """Bangun instance FastAPI dengan isolasi settings untuk produksi dan tes."""
+    """Create a FastAPI instance with isolated settings for runtime and testing."""
     active_settings = settings or AppSettings.from_env()
     active_settings.ensure_dirs()
     store = AssessmentStore(active_settings.db_path)
     worker = AssessmentWorker(active_settings, store)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.autoescape = True
+    registered_scanner_names = [adapter.name for adapter in build_stage1_scanners()]
+    registered_scanner_set = set(registered_scanner_names)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -131,7 +160,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 worker.stop()
 
     app = FastAPI(
-        title="OSS Security Assessment (Tahap 1)",
+        title="OSS Security Assessment",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -147,7 +176,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     async def security_middleware(request: Request, call_next):
         host_header = request.headers.get("host")
         if not is_allowed_host_header(host_header):
-            resp = PlainTextResponse("Host tidak diizinkan.", status_code=403)
+            resp = PlainTextResponse("Host not allowed.", status_code=403)
             for k, v in security_headers().items():
                 resp.headers[k] = v
             return resp
@@ -158,7 +187,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             if origin is not None and not is_allowed_origin_header(
                 origin, host_header, allow_path=False
             ):
-                resp = PlainTextResponse("Origin tidak diizinkan.", status_code=403)
+                resp = PlainTextResponse("Origin not allowed.", status_code=403)
                 for k, v in security_headers().items():
                     resp.headers[k] = v
                 return resp
@@ -167,7 +196,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 and referer is not None
                 and not is_allowed_origin_header(referer, host_header, allow_path=True)
             ):
-                resp = PlainTextResponse("Referer tidak diizinkan.", status_code=403)
+                resp = PlainTextResponse("Referer not allowed.", status_code=403)
                 for k, v in security_headers().items():
                     resp.headers[k] = v
                 return resp
@@ -182,15 +211,32 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         *,
         status_code: int = 200,
         error_message: str | None = None,
+        notice_message: str | None = None,
         repo_url_value: str = "",
         ref_value: str = "",
+        selected_scanners_value: list[str] | None = None,
     ) -> Response:
         csrf_token, is_new = _get_or_issue_csrf_token(request)
+        availability = collect_scanner_availability(active_settings)
+        if selected_scanners_value is not None:
+            checked_scanners = set(selected_scanners_value)
+        else:
+            ready_names = [item.name for item in availability if item.ready]
+            checked_scanners = set(ready_names or [item.name for item in availability])
+
+        assessments = store.list_assessments(limit=50)
+        deletable_count = sum(
+            1 for item in assessments if item.get("status") not in {"QUEUED", "RUNNING"}
+        )
+
         context: dict[str, Any] = {
             "csrf_token": csrf_token,
-            "assessments": store.list_assessments(limit=50),
-            "scanners": collect_scanner_availability(active_settings),
+            "assessments": assessments,
+            "deletable_count": deletable_count,
+            "scanners": availability,
+            "checked_scanners": checked_scanners,
             "error_message": error_message,
+            "notice_message": notice_message,
             "repo_url_value": repo_url_value,
             "ref_value": ref_value,
             "github_token_configured": bool(active_settings.github_token),
@@ -206,17 +252,51 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         return response
 
     @app.get("/")
-    def home(request: Request) -> Response:
-        return _render_index(request)
+    def home(
+        request: Request,
+        deleted: str | None = None,
+        skipped: str | None = None,
+    ) -> Response:
+        notice_message = _build_history_notice(deleted, skipped)
+        return _render_index(request, notice_message=notice_message)
 
     @app.post("/assessments")
     def start_assessment(
         request: Request,
-        repo_url: str = Form(""),
-        ref: str = Form(""),
-        csrf_token: str = Form(""),
+        repo_url: Annotated[str, Form()] = "",
+        ref: Annotated[str, Form()] = "",
+        csrf_token: Annotated[str, Form()] = "",
+        scanners: Annotated[list[str] | None, Form()] = None,
     ) -> Response:
         _check_csrf(request, csrf_token)
+
+        cleaned_scanners = [item.strip() for item in (scanners or []) if item and item.strip()]
+        unknown = [name for name in cleaned_scanners if name not in registered_scanner_set]
+        if unknown:
+            return _render_index(
+                request,
+                status_code=400,
+                error_message="Unknown scanner selected. Please choose from the listed scanners.",
+                repo_url_value=repo_url,
+                ref_value=ref,
+                selected_scanners_value=[
+                    name for name in cleaned_scanners if name in registered_scanner_set
+                ],
+            )
+
+        selected_ordered = [
+            name for name in registered_scanner_names if name in set(cleaned_scanners)
+        ]
+        if not selected_ordered:
+            return _render_index(
+                request,
+                status_code=400,
+                error_message="Please select at least one scanner before starting an assessment.",
+                repo_url_value=repo_url,
+                ref_value=ref,
+                selected_scanners_value=[],
+            )
+
         try:
             parsed_repo = validate_github_url(repo_url, ref or None)
         except SecurityError as exc:
@@ -226,18 +306,47 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 error_message=str(exc),
                 repo_url_value=repo_url,
                 ref_value=ref,
+                selected_scanners_value=selected_ordered,
             )
 
-        assessment_id = store.create_assessment(parsed_repo)
-        worker.enqueue(assessment_id, parsed_repo)
+        assessment_id = store.create_assessment(parsed_repo, selected_scanners=selected_ordered)
+        worker.enqueue(assessment_id, parsed_repo, selected_scanners=selected_ordered)
         return RedirectResponse(url=f"/assessments/{assessment_id}", status_code=303)
+
+    @app.post("/assessments/bulk-delete")
+    def bulk_delete_assessments(
+        request: Request,
+        csrf_token: Annotated[str, Form()] = "",
+        assessment_ids: Annotated[list[str] | None, Form()] = None,
+    ) -> Response:
+        _check_csrf(request, csrf_token)
+        validated_ids = [
+            _validate_assessment_id(item.strip()) for item in (assessment_ids or []) if item
+        ]
+        result = store.delete_assessments_bulk(validated_ids)
+        return RedirectResponse(
+            url=f"/?deleted={result['deleted']}&skipped={result['skipped_active']}",
+            status_code=303,
+        )
+
+    @app.post("/assessments/delete-all")
+    def delete_all_assessments(
+        request: Request,
+        csrf_token: str = Form(""),
+    ) -> Response:
+        _check_csrf(request, csrf_token)
+        result = store.delete_all_assessments()
+        return RedirectResponse(
+            url=f"/?deleted={result['deleted']}&skipped={result['skipped_active']}",
+            status_code=303,
+        )
 
     @app.get("/assessments/{assessment_id}")
     def view_assessment(request: Request, assessment_id: str) -> Response:
         safe_id = _validate_assessment_id(assessment_id)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
-            raise HTTPException(status_code=404, detail="Asesmen tidak ditemukan.")
+            raise HTTPException(status_code=404, detail="Assessment not found.")
 
         csrf_token, is_new = _get_or_issue_csrf_token(request)
         findings = assessment.get("findings", [])
@@ -246,6 +355,24 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         top_packages = _compute_top_osv_packages(findings) if is_done else []
         executive_summary = build_executive_summary(assessment) if is_done else None
         category_counts = _compute_category_counts(findings) if is_done else {}
+
+        scanner_runs = assessment.get("scanner_runs") or []
+        selected_list = assessment.get("selected_scanners") or []
+        total_scanners = max(len(registered_scanner_names), len(scanner_runs))
+        if selected_list:
+            selected_count = len(selected_list)
+            selected_csv = ",".join(selected_list)
+        elif scanner_runs:
+            selected_count = sum(1 for r in scanner_runs if r.get("status") != "NOT_SELECTED")
+            selected_csv = ",".join(
+                str(r.get("scanner_name"))
+                for r in scanner_runs
+                if r.get("status") != "NOT_SELECTED"
+            )
+        else:
+            selected_count = total_scanners
+            selected_csv = ",".join(registered_scanner_names)
+
         response = templates.TemplateResponse(
             request=request,
             name="detail.html",
@@ -256,6 +383,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 "top_packages": top_packages,
                 "executive_summary": executive_summary,
                 "category_counts": category_counts,
+                "selected_count": selected_count,
+                "total_scanners": total_scanners,
+                "selected_scanners_csv": selected_csv,
             },
         )
         if is_new:
@@ -272,15 +402,15 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         safe_id = _validate_assessment_id(assessment_id)
         deleted = store.delete_assessment(safe_id)
         if not deleted:
-            raise HTTPException(status_code=404, detail="Asesmen tidak ditemukan.")
-        return RedirectResponse(url="/", status_code=303)
+            raise HTTPException(status_code=404, detail="Assessment not found.")
+        return RedirectResponse(url="/?deleted=1&skipped=0", status_code=303)
 
     @app.get("/api/assessments/{assessment_id}")
     def api_get_assessment(assessment_id: str) -> JSONResponse:
         safe_id = _validate_assessment_id(assessment_id)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
-            raise HTTPException(status_code=404, detail="Asesmen tidak ditemukan.")
+            raise HTTPException(status_code=404, detail="Assessment not found.")
         return JSONResponse(content=assessment)
 
     @app.get("/assessments/{assessment_id}/export/json")
@@ -288,7 +418,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         safe_id = _validate_assessment_id(assessment_id)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
-            raise HTTPException(status_code=404, detail="Asesmen tidak ditemukan.")
+            raise HTTPException(status_code=404, detail="Assessment not found.")
         body = render_json_report(assessment)
         filename = f"assessment-{safe_id[:8]}.json"
         return Response(
@@ -302,7 +432,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         safe_id = _validate_assessment_id(assessment_id)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
-            raise HTTPException(status_code=404, detail="Asesmen tidak ditemukan.")
+            raise HTTPException(status_code=404, detail="Assessment not found.")
         body = render_markdown_report(assessment)
         filename = f"assessment-{safe_id[:8]}.md"
         return Response(
@@ -320,7 +450,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
 
 def run() -> None:
-    """Jalankan server lokal hanya pada 127.0.0.1."""
+    """Run local server strictly bound to 127.0.0.1."""
     settings = AppSettings.from_env()
     app = create_app(settings)
     uvicorn.run(

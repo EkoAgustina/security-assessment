@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ assessment.owner }}/{{ assessment.repo_name }} — Hasil Asesmen{% endblock %}
+{% block title %}{{ assessment.owner }}/{{ assessment.repo_name }} — Assessment Details{% endblock %}
 
 {% block content %}
 <div
@@ -7,11 +7,12 @@
   data-assessment-id="{{ assessment.id }}"
   data-status="{{ assessment.status }}"
   data-started-at="{{ assessment.started_at or assessment.created_at }}"
+  data-selected-scanners="{{ selected_scanners_csv }}"
 >
   <section class="card">
     <div class="section-header">
       <div>
-        <a class="back-link" href="/">&larr; Kembali ke Beranda</a>
+        <a class="back-link" href="/">&larr; Back to Home</a>
         <h1>{{ assessment.owner }}/{{ assessment.repo_name }}</h1>
         <p class="muted">
           {{ assessment.display_url }} &middot; Ref: <code>{{ assessment.ref or 'default' }}</code>
@@ -19,11 +20,17 @@
       </div>
       {% if assessment.status == 'DONE' %}
       <div class="actions">
-        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json">Ekspor JSON</a>
-        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/markdown">Ekspor Markdown</a>
-        <form method="post" action="/assessments/{{ assessment.id }}/delete" class="inline-form">
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json">Export JSON</a>
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/markdown">Export Markdown</a>
+        <form
+          method="post"
+          action="/assessments/{{ assessment.id }}/delete"
+          class="inline-form confirmable-form"
+          data-confirm-title="Delete Assessment"
+          data-confirm-message="Permanently delete the assessment for {{ assessment.owner }}/{{ assessment.repo_name }}?"
+        >
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-danger">Hapus</button>
+          <button type="submit" class="btn btn-danger">Delete</button>
         </form>
       </div>
       {% endif %}
@@ -36,42 +43,51 @@
           <div class="progress-meta">
             <div class="progress-title-row">
               <span id="job-status-badge" class="badge badge-{{ assessment.status|lower }}">{{ assessment.status }}</span>
-              <span id="job-elapsed" class="muted">Durasi berjalan: 0 dtk</span>
+              <span id="job-elapsed" class="muted">Elapsed: 0s</span>
+              <span class="badge badge-neutral">Selected scanners: {{ selected_count }} of {{ total_scanners }}</span>
             </div>
             <div id="job-stage-text" class="progress-stage">{{ assessment.stage }}</div>
           </div>
         </div>
         <ul id="progress-steps" class="progress-steps">
-          <li data-step="clone">Clone repositori (aman tanpa hooks &amp; submodule)</li>
-          <li data-step="inspect">Deteksi ekosistem &amp; commit SHA</li>
+          <li data-step="clone">Clone repository (safe, no hooks or submodules)</li>
+          <li data-step="inspect">Detect ecosystems &amp; commit SHA</li>
           <li data-step="scorecard">OpenSSF Scorecard</li>
           <li data-step="osv-scanner">OSV-Scanner (offline)</li>
           <li data-step="gitleaks">Gitleaks</li>
           <li data-step="zizmor">zizmor</li>
           <li data-step="actionlint">actionlint</li>
-          <li data-step="finalize">Finalisasi &amp; hitung skor risiko</li>
+          <li data-step="opengrep">Opengrep (local SAST rules)</li>
+          <li data-step="malcontent">Malcontent (optional behavior analysis)</li>
+          <li data-step="finalize">Finalize &amp; calculate risk score</li>
         </ul>
       </div>
     {% elif assessment.status == 'FAILED' %}
       <div class="failure-panel" role="alert">
-        <h2>Pemindaian Gagal</h2>
+        <h2>Assessment Failed</h2>
         <p class="muted">
-          Asesmen tidak dapat diselesaikan. Tidak ada skor risiko atau hasil temuan yang ditampilkan agar tidak menyesatkan.
+          The assessment could not be completed. No risk score or findings are shown to avoid misleading results.
         </p>
         <div class="alert alert-error">
-          {{ assessment.error_message or 'Terjadi kesalahan saat mengambil atau memindai repositori.' }}
+          {{ assessment.error_message or 'An error occurred while fetching or scanning the repository.' }}
         </div>
         <div class="actions">
-          <a class="btn btn-secondary" href="/">&larr; Kembali ke Beranda</a>
-          <form method="post" action="/assessments/{{ assessment.id }}/delete" class="inline-form">
+          <a class="btn btn-secondary" href="/">&larr; Back to Home</a>
+          <form
+            method="post"
+            action="/assessments/{{ assessment.id }}/delete"
+            class="inline-form confirmable-form"
+            data-confirm-title="Delete Failed Assessment"
+            data-confirm-message="Permanently delete this failed assessment?"
+          >
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn btn-danger">Hapus</button>
+            <button type="submit" class="btn btn-danger">Delete</button>
           </form>
         </div>
       </div>
     {% else %}
       <div class="verdict-box verdict-{{ assessment.risk_level|lower }}">
-        <div class="verdict-label">Ringkasan Eksekutif &middot; Verdict</div>
+        <div class="verdict-label">Assessment Verdict</div>
         <div class="verdict-title">{{ assessment.verdict_label }}</div>
         {% if assessment.summary_note %}
         <div class="verdict-note">{{ assessment.summary_note }}</div>
@@ -79,28 +95,44 @@
       </div>
 
       {% if executive_summary %}
-      <section class="summary-card" aria-label="Ringkasan untuk Non-Teknis">
-        <h2>Ringkasan untuk Non-Teknis</h2>
+      <section class="summary-card" aria-label="Executive Summary">
+        <h2>Executive Summary</h2>
         <p class="summary-headline"><strong>{{ executive_summary.headline }}</strong></p>
         <p class="summary-overview">{{ executive_summary.overview }}</p>
 
+        <h3>Key Findings</h3>
+        <div class="key-findings-grid">
+          {% for kf in executive_summary.key_findings %}
+          <article class="key-finding-card">
+            <div class="key-finding-head">
+              <strong>{{ kf.domain }}</strong>
+              <span class="badge badge-sev-{{ kf.severity_badge|lower }}">{{ kf.severity_badge }}</span>
+            </div>
+            <dl class="key-finding-dl">
+              <dt>What Was Found</dt>
+              <dd>{{ kf.what_found }}</dd>
+              <dt>Significance</dt>
+              <dd>{{ kf.significance }}</dd>
+              <dt>Potential Impact</dt>
+              <dd>{{ kf.potential_impact }}</dd>
+              <dt>Why It Matters</dt>
+              <dd>{{ kf.why_it_matters }}</dd>
+            </dl>
+          </article>
+          {% endfor %}
+        </div>
+
         <div class="summary-grid-two">
           <div>
-            <h3>Poin Utama</h3>
+            <h3>Recommended Actions</h3>
             <ul class="compact-list">
-              {% for item in executive_summary.highlights %}
+              {% for item in executive_summary.recommended_actions %}
               <li>{{ item }}</li>
               {% endfor %}
             </ul>
           </div>
           <div>
-            <h3>Langkah yang Disarankan</h3>
-            <ul class="compact-list">
-              {% for item in executive_summary.next_steps %}
-              <li>{{ item }}</li>
-              {% endfor %}
-            </ul>
-            <h3>Keterbatasan Pemeriksaan</h3>
+            <h3>Assessment Limitations</h3>
             <ul class="compact-list">
               {% for item in executive_summary.limitations %}
               <li>{{ item }}</li>
@@ -113,48 +145,59 @@
 
       <div class="summary-grid">
         <div class="stat-box">
-          <span class="stat-label">Status Job</span>
+          <span class="stat-label">Job Status</span>
           <span id="job-status-badge" class="badge badge-{{ assessment.status|lower }}">{{ assessment.status }}</span>
           <small id="job-stage-text" class="muted">{{ assessment.stage }}</small>
         </div>
 
         <div class="stat-box">
-          <span class="stat-label">Skor Risiko</span>
+          <span class="stat-label">Risk Score</span>
           <div class="score-line">
             <strong class="stat-value">{{ assessment.risk_score }}/100</strong>
             {% if assessment.is_partial_score %}
-              <span class="badge badge-skipped">(Parsial)</span>
+              <span class="badge badge-skipped">(Partial)</span>
             {% endif %}
           </div>
-          <small class="muted">0 = rendah &middot; 100 = tinggi</small>
+          <small class="muted">0 = low &middot; 100 = high</small>
           <span class="badge badge-risk-{{ assessment.risk_level|lower }}">{{ assessment.risk_level }}</span>
           <details class="inline-details">
-            <summary>Lihat cara hitung skor</summary>
+            <summary>Scoring Methodology &amp; Standards</summary>
             <div class="details-body">
               <p class="muted">
-                Bobot dasar: CRITICAL=25, HIGH=15, MEDIUM=7, LOW=2, INFO=0 (maks 100).
-                Placeholder/fixture secret (=2), konfigurasi <code>keymap</code> JSON entropi rendah (=1),
-                dan higienitas CI <code>unpinned-uses</code>/<code>artipacked</code>
-                (confidence Low=1, maks 8 poin; lainnya=2, maks 20 poin) diberi bobot lebih kecil dan dibatasi.
-                Bila tidak ada temuan serius/CRITICAL, skor dibatasi maks 44.
+                <strong>Multi-Domain Probabilistic Risk Model</strong> aligned with
+                FIRST CVSS v3.1/v4.0 impact scoring, OWASP static-analysis confidence weighting,
+                Noisy-OR diminishing-returns aggregation (Pearl 1988) across NIST SP 800-218 (SSDF)
+                domains, and NIST SP 800-30 Rev. 1 qualitative bands.
+                Evidence gates cap scores at 44 (Medium) without serious signals and 69 (High)
+                without a qualifying Critical finding.
               </p>
               {% if assessment.score_breakdown %}
               <ul class="compact-list">
                 {% for row in assessment.score_breakdown %}
+                {% if row.domain_risk_pct is defined and row.domain_risk_pct is not none %}
                 <li>
-                  <code>{{ row.severity }}</code>: {{ row.count }} &times; {{ row.weight }} = <strong>{{ row.points }}</strong> poin{% if row.cap %} <span class="muted">(maks {{ row.cap }}{% if row.capped %}, dari {{ row.raw_points }}{% endif %})</span>{% endif %}
+                  <strong>{{ row.label or row.severity }}</strong>
+                  (<code>{{ row.count }}</code> finding(s), top <code>{{ row.top_severity }}</code>):
+                  peak <code>{{ row.peak_risk_pct }}%</code> &rarr;
+                  domain risk <strong>{{ row.domain_risk_pct }}%</strong>
+                  <span class="muted">(ceiling {{ row.ceiling_pct }}%, confidence {{ row.confidence_range }}, {{ row.cvss_source }})</span>
                 </li>
+                {% else %}
+                <li>
+                  <code>{{ row.severity }}</code>: {{ row.count }} &times; {{ row.weight }} = <strong>{{ row.points }}</strong> pts{% if row.cap %} <span class="muted">(cap {{ row.cap }}{% if row.capped %}, from {{ row.raw_points }}{% endif %})</span>{% endif %}
+                </li>
+                {% endif %}
                 {% endfor %}
               </ul>
               {% else %}
-              <p class="muted">Belum ada poin risiko dari temuan tercatat.</p>
+              <p class="muted">No risk contribution recorded from findings.</p>
               {% endif %}
             </div>
           </details>
         </div>
 
         <div class="stat-box">
-          <span class="stat-label">Total Temuan &amp; Severity</span>
+          <span class="stat-label">Total Findings &amp; Severity</span>
           <strong class="stat-value">{{ assessment.total_findings }}</strong>
           <div class="sev-breakdown">
             {% for sev in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] %}
@@ -164,38 +207,41 @@
             {% endfor %}
           </div>
           <small class="muted">
-            {% if assessment.coverage_complete %}Cakupan lengkap{% else %}Cakupan tidak lengkap{% endif %}
+            {% if assessment.coverage_complete %}Full coverage{% else %}Partial coverage{% endif %}
           </small>
         </div>
       </div>
 
       {% if assessment.repo_profile %}
       <div class="coverage-panel">
-        <strong>Cakupan Pemindaian:</strong>
+        <strong>Scan Scope:</strong>
+        <span>
+          Selected scanners: <code>{{ selected_count }} of {{ total_scanners }}</code>
+        </span>
         <span>
           Commit:
           {% if assessment.repo_profile.commit_sha %}
             <code>{{ assessment.repo_profile.commit_sha }}</code>
           {% else %}
-            <span class="muted">tidak tersedia</span>
+            <span class="muted">unavailable</span>
           {% endif %}
         </span>
         <span>
-          Ekosistem:
+          Ecosystems:
           {% if assessment.repo_profile.detected_ecosystems %}
             {% for eco in assessment.repo_profile.detected_ecosystems %}
               <code>{{ eco }}</code>
             {% endfor %}
           {% else %}
-            <span class="muted">tidak terdeteksi</span>
+            <span class="muted">none detected</span>
           {% endif %}
         </span>
         <span>
-          Workflow CI:
+          CI Workflows:
           {% if assessment.repo_profile.has_github_workflows %}
-            <code>.github/workflows ({{ assessment.repo_profile.workflow_files|length }} file)</code>
+            <code>.github/workflows ({{ assessment.repo_profile.workflow_files|length }} file(s))</code>
           {% else %}
-            <span class="muted">tidak ada .github/workflows</span>
+            <span class="muted">no .github/workflows</span>
           {% endif %}
         </span>
       </div>
@@ -205,21 +251,21 @@
 
   {% if assessment.status == 'DONE' %}
   <section class="card">
-    <h2>Ringkasan Status Tiap Scanner</h2>
+    <h2>Scanner Execution Summary</h2>
     {% if not assessment.scanner_runs %}
-      <p class="muted">Tidak ada catatan eksekusi scanner.</p>
+      <p class="muted">No scanner execution records found.</p>
     {% else %}
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Scanner</th>
-              <th>Fase</th>
+              <th>Phase</th>
               <th>Status</th>
-              <th>Versi</th>
-              <th>Temuan</th>
-              <th>Durasi (ms)</th>
-              <th>Catatan</th>
+              <th>Version</th>
+              <th>Findings</th>
+              <th>Duration (ms)</th>
+              <th>Notes</th>
             </tr>
           </thead>
           <tbody>
@@ -242,7 +288,7 @@
                 {% endif %}
                 {% if run.details and run.details.checks %}
                 <details class="inline-details">
-                  <summary>Lihat rincian check ({{ run.details.checks|length }})</summary>
+                  <summary>View check details ({{ run.details.checks|length }})</summary>
                   <ul class="compact-list">
                     {% for chk in run.details.checks %}
                     <li>
@@ -264,15 +310,15 @@
 
   {% if top_packages %}
   <section class="card">
-    <h2>Top Paket Terdampak (OSV-Scanner)</h2>
-    <p class="muted">Ringkasan paket dengan kerentanan unik terbanyak untuk mempermudah triase.</p>
+    <h2>Top Affected Packages (OSV-Scanner)</h2>
+    <p class="muted">Packages with the highest number of unique dependency advisories for faster triage.</p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Paket</th>
-            <th>Temuan Unik</th>
-            <th>Severity Tertinggi</th>
+            <th>Package</th>
+            <th>Unique Findings</th>
+            <th>Highest Severity</th>
           </tr>
         </thead>
         <tbody>
@@ -291,46 +337,49 @@
 
   <section class="card">
     <div class="section-header">
-      <h2>Tabel Temuan</h2>
+      <h2>Findings Table</h2>
       <div class="filter-bar">
         <label class="toggle-chip">
           <input id="toggle-group-package" type="checkbox">
-          <span>Kelompokkan per paket</span>
+          <span>Group by package</span>
         </label>
-        <select id="filter-severity" aria-label="Filter severity">
-          <option value="">Semua Severity</option>
+        <select id="filter-severity" aria-label="Filter by severity">
+          <option value="">All Severities</option>
           <option value="CRITICAL">CRITICAL</option>
           <option value="HIGH">HIGH</option>
           <option value="MEDIUM">MEDIUM</option>
           <option value="LOW">LOW</option>
           <option value="INFO">INFO</option>
         </select>
-        <select id="filter-scanner" aria-label="Filter scanner">
-          <option value="">Semua Scanner</option>
+        <select id="filter-scanner" aria-label="Filter by scanner">
+          <option value="">All Scanners</option>
           {% for s in finding_scanners %}
           <option value="{{ s }}">{{ s }}</option>
           {% endfor %}
         </select>
-        <input id="filter-query" type="search" placeholder="Cari file / judul / bukti...">
+        <input id="filter-query" type="search" placeholder="Search file / title / evidence...">
       </div>
     </div>
 
     {% if assessment.findings %}
-    <div class="chip-row" role="group" aria-label="Filter cepat kategori">
+    <div class="chip-row" role="group" aria-label="Quick category filters">
       <button type="button" class="btn btn-secondary btn-sm quick-chip btn-active" data-quick-filter="all">
-        Semua ({{ category_counts.get('all', assessment.findings|length) }})
+        All ({{ category_counts.get('all', assessment.findings|length) }})
       </button>
       <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="crit_high">
         CRITICAL + HIGH ({{ category_counts.get('crit_high', 0) }})
       </button>
       <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="secrets">
-        Kunci Rahasia ({{ category_counts.get('secrets', 0) }})
+        Secrets ({{ category_counts.get('secrets', 0) }})
       </button>
       <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="ci">
-        Keamanan CI ({{ category_counts.get('ci', 0) }})
+        CI Security ({{ category_counts.get('ci', 0) }})
       </button>
       <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="deps">
-        Komponen Usang ({{ category_counts.get('deps', 0) }})
+        Dependencies ({{ category_counts.get('deps', 0) }})
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="code">
+        Code &amp; Behavior ({{ category_counts.get('code', 0) }})
       </button>
     </div>
     {% endif %}
@@ -338,13 +387,13 @@
     {% if not assessment.findings %}
       <p class="muted">
         {% if assessment.coverage_complete %}
-          Tidak ada temuan dari seluruh scanner.
+          No findings reported across all executed scanners.
         {% else %}
-          Tidak ada temuan tercatat, tetapi cakupan scanner tidak lengkap (jangan dianggap CLEAN).
+          No findings recorded, but scanner coverage is incomplete (never treat as CLEAN).
         {% endif %}
       </p>
     {% else %}
-      <p id="filter-count" class="muted">Menampilkan {{ assessment.findings|length }} dari {{ assessment.findings|length }} temuan.</p>
+      <p id="filter-count" class="muted">Showing {{ assessment.findings|length }} of {{ assessment.findings|length }} findings.</p>
       <div id="grouped-packages-view" class="grouped-view" hidden></div>
       <div id="findings-table-wrap" class="table-wrap">
         <table id="findings-table">
@@ -352,9 +401,9 @@
             <tr>
               <th>Severity</th>
               <th>Scanner</th>
-              <th>Kategori</th>
-              <th>File / Baris</th>
-              <th>Judul &amp; Bukti</th>
+              <th>Category</th>
+              <th>File / Line</th>
+              <th>Title &amp; Evidence</th>
             </tr>
           </thead>
           <tbody>
@@ -382,17 +431,17 @@
                 <div class="finding-title-row">
                   <strong>{{ f.title }}</strong>
                   {% if meta.get('possible_placeholder') %}
-                    <span class="badge badge-neutral">Kemungkinan placeholder / fixture</span>
+                    <span class="badge badge-neutral">Likely placeholder / fixture</span>
                   {% endif %}
                   {% if meta.get('low_signal_hint') %}
-                    <span class="badge badge-neutral">Kemungkinan bukan rahasia (keymap)</span>
+                    <span class="badge badge-neutral">Likely non-secret (keymap)</span>
                   {% endif %}
                   {% if meta.get('confidence') %}
                     <span class="badge badge-meta">Confidence: {{ meta.get('confidence') }}</span>
                   {% endif %}
                   {% if meta.get('has_fix') or meta.get('fixed_version') %}
                     <span class="badge badge-pass">
-                      {% if meta.get('fixed_version') %}Fix: {{ meta.get('fixed_version') }}{% else %}Fix tersedia{% endif %}
+                      {% if meta.get('fixed_version') %}Fix: {{ meta.get('fixed_version') }}{% else %}Fix available{% endif %}
                     </span>
                   {% endif %}
                   {% for tag in meta.get('tags', [])[:3] %}
@@ -402,16 +451,22 @@
                 {% if f.description and not f.title.endswith(f.description) %}<div class="muted">{{ f.description }}</div>{% endif %}
                 {% if f.evidence %}<div class="evidence">{{ f.evidence }}</div>{% endif %}
 
-                {% if meta.get('aliases') or meta.get('affected_versions') or meta.get('source_paths') or meta.get('cvss_score') is not none or meta.get('cvss_vector') or meta.get('entropy') is not none or meta.get('commit_date') or meta.get('fingerprint') or meta.get('feature') or meta.get('reference_url') or meta.get('column') is not none or meta.get('kind') %}
+                {% if meta.get('aliases') or meta.get('affected_versions') or meta.get('source_paths') or meta.get('cvss_score') is not none or meta.get('cvss_vector') or meta.get('entropy') is not none or meta.get('commit_date') or meta.get('fingerprint') or meta.get('feature') or meta.get('reference_url') or meta.get('column') is not none or meta.get('kind') or meta.get('risk_score') is not none or meta.get('file_sha256') %}
                 <details class="inline-details">
-                  <summary>Detail teknis</summary>
+                  <summary>Technical details</summary>
                   <div class="details-body">
                     <ul class="compact-list">
+                      {% if meta.get('risk_score') is not none %}
+                      <li><strong>Risk Score:</strong> <code>{{ meta.get('risk_score') }}</code></li>
+                      {% endif %}
+                      {% if meta.get('file_sha256') %}
+                      <li><strong>File SHA-256:</strong> <code>{{ meta.get('file_sha256') }}</code></li>
+                      {% endif %}
                       {% if meta.get('affected_versions') %}
-                      <li><strong>Versi terdampak:</strong> <code>{{ meta.get('affected_versions')|join(', ') }}</code></li>
+                      <li><strong>Affected Versions:</strong> <code>{{ meta.get('affected_versions')|join(', ') }}</code></li>
                       {% endif %}
                       {% if meta.get('source_paths') %}
-                      <li><strong>Sumber lockfile:</strong> <code>{{ meta.get('source_paths')|join(', ') }}</code></li>
+                      <li><strong>Lockfile Sources:</strong> <code>{{ meta.get('source_paths')|join(', ') }}</code></li>
                       {% endif %}
                       {% if meta.get('aliases') %}
                       <li><strong>Aliases:</strong> <code>{{ meta.get('aliases')|join(', ') }}</code></li>
@@ -429,7 +484,7 @@
                       <li><strong>Entropy:</strong> <code>{{ meta.get('entropy') }}</code></li>
                       {% endif %}
                       {% if meta.get('commit_date') %}
-                      <li><strong>Tanggal Commit:</strong> <code>{{ meta.get('commit_date') }}</code></li>
+                      <li><strong>Commit Date:</strong> <code>{{ meta.get('commit_date') }}</code></li>
                       {% endif %}
                       {% if meta.get('fingerprint') %}
                       <li><strong>Fingerprint:</strong> <code>{{ meta.get('fingerprint') }}</code></li>
@@ -437,16 +492,16 @@
                       {% if meta.get('kind') %}
                       <li>
                         <strong>Rule Kind:</strong> <code>{{ meta.get('kind') }}</code>
-                        {% if meta.get('line') is not none %} &middot; baris <code>{{ meta.get('line') }}</code>{% endif %}
-                        {% if meta.get('column') is not none %} &middot; kolom <code>{{ meta.get('column') }}</code>{% endif %}
+                        {% if meta.get('line') is not none %} &middot; line <code>{{ meta.get('line') }}</code>{% endif %}
+                        {% if meta.get('column') is not none %} &middot; column <code>{{ meta.get('column') }}</code>{% endif %}
                       </li>
                       {% endif %}
                       {% if meta.get('feature') %}
-                      <li><strong>Cuplikan:</strong> <code>{{ meta.get('feature') }}</code></li>
+                      <li><strong>Snippet:</strong> <code>{{ meta.get('feature') }}</code></li>
                       {% endif %}
                       {% if meta.get('reference_url') and meta.get('reference_url').startswith('https://') %}
                       <li>
-                        <strong>Referensi:</strong>
+                        <strong>Reference:</strong>
                         <a href="{{ meta.get('reference_url') }}" target="_blank" rel="noopener noreferrer">{{ meta.get('reference_url') }}</a>
                       </li>
                       {% endif %}
@@ -461,7 +516,7 @@
         </table>
       </div>
       <div class="pagination-bar">
-        <button id="btn-show-more" type="button" class="btn btn-secondary" hidden>Tampilkan 50 lagi</button>
+        <button id="btn-show-more" type="button" class="btn btn-secondary" hidden>Show 50 more</button>
       </div>
     {% endif %}
   </section>

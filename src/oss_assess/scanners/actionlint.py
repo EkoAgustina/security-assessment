@@ -40,7 +40,7 @@ def parse_actionlint_json(
     if payload is None:
         return []
     if not isinstance(payload, list):
-        raise ValueError("Output JSON actionlint tidak berbentuk array.")
+        raise ValueError("actionlint JSON output must be an array.")
 
     findings: list[NormalizedFinding] = []
     for index, item in enumerate(payload):
@@ -81,12 +81,13 @@ class ActionlintAdapter(ScannerAdapter):
     name = "actionlint"
     binary_name = "actionlint"
     phase = ExecutionPhase.SCAN
-    ecosystem_requirement = "Repositori dengan .github/workflows/*.yml"
+    ecosystem_requirement = "Repositories with .github/workflows/*.yml"
+    description = "Static syntax and shellcheck linter for GitHub Actions workflows"
     requires_github_token = False
 
     def skip_reason(self, profile: RepoProfile, settings: AppSettings) -> str | None:
         if not profile.has_github_workflows:
-            return "Repositori tidak memiliki file .github/workflows."
+            return "Repository has no .github/workflows files."
         return None
 
     def run(
@@ -110,7 +111,7 @@ class ActionlintAdapter(ScannerAdapter):
         if not binary_path:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Biner 'actionlint' belum terpasang di PATH.",
+                reason="Binary 'actionlint' is not installed in PATH or data_dir/bin.",
                 started_at=started_at,
             )
 
@@ -123,7 +124,7 @@ class ActionlintAdapter(ScannerAdapter):
         if not workflow_paths:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Tidak ada file workflow valid ditemukan.",
+                reason="No valid workflow files found.",
                 binary_path=binary_path,
                 started_at=started_at,
             )
@@ -166,7 +167,7 @@ class ActionlintAdapter(ScannerAdapter):
             )
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"actionlint gagal ({detail})",
+                reason=f"actionlint failed ({detail})",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -179,7 +180,7 @@ class ActionlintAdapter(ScannerAdapter):
         except (json.JSONDecodeError, ValueError) as exc:
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"Gagal mem-parse output JSON actionlint: {exc}",
+                reason=f"Failed to parse actionlint JSON output: {exc}",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -190,9 +191,9 @@ class ActionlintAdapter(ScannerAdapter):
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,
-            reason=f"{len(findings)} catatan lint workflow ditemukan."
+            reason=f"{len(findings)} workflow lint issues detected."
             if findings
-            else "Tidak ada masalah sintaks workflow.",
+            else "No workflow syntax issues found.",
             binary_path=binary_path,
             binary_version=version,
             findings=findings,

@@ -113,7 +113,7 @@ class SafeSubprocessRunner:
                 stdout="",
                 stderr="",
                 duration_ms=0,
-                error_message="Daftar argumen perintah kosong.",
+                error_message="Command argument list is empty.",
             )
 
         arg_list = [str(item) for item in args]
@@ -144,7 +144,7 @@ class SafeSubprocessRunner:
                     stderr="",
                     duration_ms=duration_ms,
                     not_found=True,
-                    error_message=f"Biner tidak ditemukan: {arg_list[0]}",
+                    error_message=f"Binary not found: {arg_list[0]}",
                 )
             except subprocess.TimeoutExpired as exc:
                 duration_ms = int((time.monotonic() - start) * 1000)
@@ -162,7 +162,7 @@ class SafeSubprocessRunner:
                     duration_ms=duration_ms,
                     timed_out=True,
                     truncated=out_trunc or err_trunc,
-                    error_message=f"Eksekusi melebihi batas timeout ({timeout} detik).",
+                    error_message=f"Execution exceeded timeout ({timeout}s).",
                 )
             except OSError as exc:
                 duration_ms = int((time.monotonic() - start) * 1000)
@@ -173,7 +173,7 @@ class SafeSubprocessRunner:
                     stderr="",
                     duration_ms=duration_ms,
                     error_message=redact_secrets(
-                        f"Gagal menjalankan perintah: {exc}", extra_secrets
+                        f"Failed to execute command: {exc}", extra_secrets
                     ),
                 )
 

@@ -1,53 +1,101 @@
 {% extends "base.html" %}
-{% block title %}OSS Security Assessment — Beranda{% endblock %}
+{% block title %}OSS Security Assessment — Home{% endblock %}
 
 {% block content %}
 <section class="card">
-  <h1>Asesmen Keamanan Repositori GitHub</h1>
+  <h1>GitHub Repository Security Assessment</h1>
   <p class="muted">
-    Tempel URL repositori GitHub publik (<code>https://github.com/owner/repo</code>). Kode target tidak pernah dieksekusi.
+    Paste a public GitHub repository URL (<code>https://github.com/owner/repo</code>). Target code is never built or executed.
   </p>
+
+  {% if notice_message %}
+  <div class="alert alert-info" role="status">{{ notice_message }}</div>
+  {% endif %}
 
   {% if error_message %}
   <div class="alert alert-error" role="alert">{{ error_message }}</div>
   {% endif %}
 
-  <form method="post" action="/assessments" class="scan-form">
+  <div id="scanner-validation-error" class="alert alert-error" role="alert" hidden></div>
+
+  <form id="assessment-form" method="post" action="/assessments" class="scan-form-wrap">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="form-row">
-      <label for="repo_url">URL Repositori GitHub</label>
-      <input
-        id="repo_url"
-        name="repo_url"
-        type="url"
-        required
-        placeholder="https://github.com/owner/repo"
-        value="{{ repo_url_value }}"
-        autocomplete="off"
-      >
+    <div class="scan-form">
+      <div class="form-row">
+        <label for="repo_url">GitHub Repository URL</label>
+        <input
+          id="repo_url"
+          name="repo_url"
+          type="url"
+          required
+          placeholder="https://github.com/owner/repo"
+          value="{{ repo_url_value }}"
+          autocomplete="off"
+        >
+      </div>
+      <div class="form-row form-row-compact">
+        <label for="ref">Ref / Tag / Branch (optional)</label>
+        <input
+          id="ref"
+          name="ref"
+          type="text"
+          placeholder="main or v1.0.0"
+          value="{{ ref_value }}"
+          autocomplete="off"
+        >
+      </div>
+      <button type="submit" class="btn btn-primary">Start Assessment</button>
     </div>
-    <div class="form-row form-row-compact">
-      <label for="ref">Ref / Tag / Branch (opsional)</label>
-      <input
-        id="ref"
-        name="ref"
-        type="text"
-        placeholder="main atau v1.0.0"
-        value="{{ ref_value }}"
-        autocomplete="off"
-      >
-    </div>
-    <button type="submit" class="btn btn-primary">Mulai Pemindaian</button>
+
+    <fieldset class="scanner-selector">
+      <legend>Select Scanners</legend>
+      <div class="scanner-selector-toolbar">
+        <span class="muted">Choose which scanners to execute for this run. Unselected scanners are marked <code>NOT_SELECTED</code>.</span>
+        <div class="actions">
+          <button id="btn-select-ready" type="button" class="btn btn-secondary btn-sm">Select Ready</button>
+          <button id="btn-select-all" type="button" class="btn btn-secondary btn-sm">Select All</button>
+          <button id="btn-clear-scanners" type="button" class="btn btn-secondary btn-sm">Clear</button>
+        </div>
+      </div>
+      <div class="scanner-options-grid">
+        {% for s in scanners %}
+        <label class="scanner-option">
+          <input
+            type="checkbox"
+            class="scanner-checkbox"
+            name="scanners"
+            value="{{ s.name }}"
+            data-ready="{{ 'true' if s.ready else 'false' }}"
+            {% if s.name in checked_scanners %}checked{% endif %}
+          >
+          <span class="scanner-option-body">
+            <span class="scanner-option-head">
+              <strong>{{ s.name }}</strong>
+              <code>{{ s.phase.value }}</code>
+              {% if s.ready %}
+                <span class="badge badge-pass">READY</span>
+              {% elif s.available %}
+                <span class="badge badge-skipped">NEEDS CONFIG</span>
+              {% else %}
+                <span class="badge badge-skipped">NOT INSTALLED</span>
+              {% endif %}
+            </span>
+            <span class="muted scanner-option-desc">{{ s.description or s.ecosystem_requirement }}</span>
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
   </form>
 </section>
 
 <section class="card">
   <div class="section-header">
-    <h2>Status Ketersediaan Scanner (Tahap 1)</h2>
+    <h2>Scanner Availability</h2>
     {% if github_token_configured %}
-      <span class="badge badge-pass">GITHUB_TOKEN diset (hanya Metadata API &amp; Scorecard)</span>
+      <span class="badge badge-pass">GITHUB_TOKEN configured (Metadata API &amp; Scorecard only)</span>
     {% else %}
-      <span class="badge badge-skipped">GITHUB_TOKEN belum diset</span>
+      <span class="badge badge-skipped">GITHUB_TOKEN not set</span>
     {% endif %}
   </div>
   <div class="table-wrap">
@@ -55,10 +103,10 @@
       <thead>
         <tr>
           <th>Scanner</th>
-          <th>Fase</th>
+          <th>Phase</th>
           <th>Status</th>
-          <th>Versi</th>
-          <th>Syarat / Catatan</th>
+          <th>Version</th>
+          <th>Requirements / Notes</th>
         </tr>
       </thead>
       <tbody>
@@ -68,11 +116,11 @@
           <td><code>{{ s.phase.value }}</code></td>
           <td>
             {% if s.ready %}
-              <span class="badge badge-pass">SIAP</span>
+              <span class="badge badge-pass">READY</span>
             {% elif s.available %}
-              <span class="badge badge-skipped">PERLU KONFIGURASI</span>
+              <span class="badge badge-skipped">NEEDS CONFIG</span>
             {% else %}
-              <span class="badge badge-skipped">BELUM TERPASANG</span>
+              <span class="badge badge-skipped">NOT INSTALLED</span>
             {% endif %}
           </td>
           <td>{{ s.version or '-' }}</td>
@@ -85,26 +133,78 @@
 </section>
 
 <section class="card">
-  <h2>Riwayat Asesmen</h2>
+  <div class="section-header">
+    <h2>Assessment History</h2>
+    {% if assessments %}
+    <div class="history-toolbar">
+      <form id="bulk-delete-form" method="post" action="/assessments/bulk-delete" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button
+          id="btn-delete-selected"
+          type="submit"
+          class="btn btn-secondary btn-sm"
+          disabled
+        >Delete Selected (0)</button>
+      </form>
+      <form
+        id="delete-all-form"
+        method="post"
+        action="/assessments/delete-all"
+        class="inline-form confirmable-form"
+        data-confirm-title="Delete All Assessment History"
+        data-confirm-message="This will permanently delete all completed and failed assessments from local history. Active queued or running assessments will be skipped."
+      >
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button
+          id="btn-delete-all"
+          type="submit"
+          class="btn btn-danger-sm"
+          {% if deletable_count == 0 %}disabled{% endif %}
+        >Delete All</button>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+
   {% if not assessments %}
-    <p class="muted">Belum ada asesmen. Masukkan URL GitHub di atas untuk memulai.</p>
+    <p class="muted">No assessments yet. Enter a GitHub URL above to start.</p>
   {% else %}
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Repositori</th>
+            <th class="col-checkbox">
+              <input
+                id="select-all-history"
+                type="checkbox"
+                aria-label="Select all deletable assessments"
+                {% if deletable_count == 0 %}disabled{% endif %}
+              >
+            </th>
+            <th>Repository</th>
             <th>Ref</th>
-            <th>Status Job</th>
-            <th>Skor Risiko</th>
-            <th>Temuan</th>
-            <th>Dibuat</th>
-            <th>Aksi</th>
+            <th>Job Status</th>
+            <th>Risk Score</th>
+            <th>Findings</th>
+            <th>Created</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
           {% for item in assessments %}
+          {% set is_active = item.status in ['QUEUED', 'RUNNING'] %}
           <tr>
+            <td class="col-checkbox">
+              <input
+                type="checkbox"
+                class="history-checkbox"
+                name="assessment_ids"
+                value="{{ item.id }}"
+                form="bulk-delete-form"
+                aria-label="Select {{ item.owner }}/{{ item.repo_name }}"
+                {% if is_active %}disabled{% endif %}
+              >
+            </td>
             <td>
               <a href="/assessments/{{ item.id }}">{{ item.owner }}/{{ item.repo_name }}</a>
             </td>
@@ -117,9 +217,15 @@
             <td>{{ item.total_findings }}</td>
             <td class="muted">{{ item.created_at }}</td>
             <td>
-              <form method="post" action="/assessments/{{ item.id }}/delete" class="inline-form">
+              <form
+                method="post"
+                action="/assessments/{{ item.id }}/delete"
+                class="inline-form confirmable-form"
+                data-confirm-title="Delete Assessment"
+                data-confirm-message="Permanently delete the assessment for {{ item.owner }}/{{ item.repo_name }}?"
+              >
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="btn btn-danger-sm">Hapus</button>
+                <button type="submit" class="btn btn-danger-sm">Delete</button>
               </form>
             </td>
           </tr>

@@ -145,7 +145,7 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
     """Parse output JSON OSV-Scanner dengan dedup groups dan multi-versi `(vuln_id, pkg_name)`."""
     payload = json.loads(raw_output)
     if not isinstance(payload, dict):
-        raise ValueError("Output JSON OSV-Scanner tidak berbentuk objek.")
+        raise ValueError("OSV-Scanner JSON output must be an object.")
 
     # Dedup & gabungkan entri dengan (vuln_id, pkg_name) yang sama
     merged: dict[tuple[str, str], dict[str, Any]] = {}
@@ -250,16 +250,16 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
         group_ids_list = sorted(bucket["group_ids"])
 
         if len(versions) == 1:
-            title = f"{vuln_id} pada {pkg_name}@{versions[0]}"
+            title = f"{vuln_id} in {pkg_name}@{versions[0]}"
             ver_evidence = f"{pkg_name}@{versions[0]}"
         elif len(versions) > 1:
-            title = f"{vuln_id} pada {pkg_name} ({len(versions)} versi)"
+            title = f"{vuln_id} in {pkg_name} ({len(versions)} versions)"
             preview = ", ".join(versions[:4])
             if len(versions) > 4:
                 preview += f", +{len(versions) - 4}"
             ver_evidence = f"{pkg_name}@[{preview}]"
         else:
-            title = f"{vuln_id} pada {pkg_name}"
+            title = f"{vuln_id} in {pkg_name}"
             ver_evidence = pkg_name
 
         evidence = _compact_text(f"{ecosystem} {ver_evidence}".strip(), 300)
@@ -308,7 +308,8 @@ class OsvScannerAdapter(ScannerAdapter):
     name = "osv-scanner"
     binary_name = "osv-scanner"
     phase = ExecutionPhase.SCAN
-    ecosystem_requirement = "Lockfile/manifest dependensi (mode --offline)"
+    ecosystem_requirement = "Dependency lockfiles/manifests (--offline mode)"
+    description = "Known CVE and advisory scanning on dependency lockfiles (offline)"
     requires_github_token = False
 
     def run(
@@ -324,7 +325,7 @@ class OsvScannerAdapter(ScannerAdapter):
         if not binary_path:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Biner 'osv-scanner' belum terpasang di PATH.",
+                reason="Binary 'osv-scanner' is not installed in PATH or data_dir/bin.",
                 started_at=started_at,
             )
 
@@ -344,7 +345,7 @@ class OsvScannerAdapter(ScannerAdapter):
         db_hint = ""
         if _osv_db_is_empty(settings.osv_db_dir):
             db_hint = (
-                " Database offline OSV kosong; jalankan fetch manual: "
+                " Offline OSV database is empty; run manual fetch: "
                 ".venv/bin/python -m oss_assess.osv_db"
             )
 
@@ -383,8 +384,8 @@ class OsvScannerAdapter(ScannerAdapter):
                 return self.make_result(
                     status=ScannerStatus.ERROR,
                     reason=(
-                        "Output stdout/stderr OSV-Scanner terpotong karena melebihi batas "
-                        f"{settings.max_output_bytes} byte."
+                        "OSV-Scanner stdout/stderr output was truncated because it exceeded "
+                        f"the {settings.max_output_bytes}-byte limit."
                     ),
                     binary_path=binary_path,
                     binary_version=version,
@@ -396,7 +397,7 @@ class OsvScannerAdapter(ScannerAdapter):
             if cmd_result.returncode == 128 and "no package sources" in cmd_result.stderr.lower():
                 return self.make_result(
                     status=ScannerStatus.SKIPPED,
-                    reason="Tidak ada sumber paket/lockfile yang dikenali OSV-Scanner.",
+                    reason="No package sources or lockfiles recognized by OSV-Scanner.",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -412,7 +413,7 @@ class OsvScannerAdapter(ScannerAdapter):
                 )
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason=f"OSV-Scanner gagal ({detail}).{db_hint}",
+                    reason=f"OSV-Scanner failed ({detail}).{db_hint}",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -427,8 +428,8 @@ class OsvScannerAdapter(ScannerAdapter):
                     return self.make_result(
                         status=ScannerStatus.ERROR,
                         reason=(
-                            f"File laporan JSON OSV-Scanner ({report_size} byte) melebihi batas "
-                            f"{settings.max_report_bytes} byte."
+                            f"OSV-Scanner JSON report ({report_size} bytes) exceeded the "
+                            f"{settings.max_report_bytes}-byte limit."
                         ),
                         binary_path=binary_path,
                         binary_version=version,
@@ -444,7 +445,7 @@ class OsvScannerAdapter(ScannerAdapter):
                 if cmd_result.returncode == 0:
                     return self.make_result(
                         status=ScannerStatus.PASS,
-                        reason="Tidak ada kerentanan ditemukan (mode --offline).",
+                        reason="No vulnerabilities found (--offline mode).",
                         binary_path=binary_path,
                         binary_version=version,
                         duration_ms=cmd_result.duration_ms,
@@ -452,7 +453,7 @@ class OsvScannerAdapter(ScannerAdapter):
                     )
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason=f"OSV-Scanner tidak menghasilkan output JSON.{db_hint}",
+                    reason=f"OSV-Scanner did not produce JSON output.{db_hint}",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -464,7 +465,7 @@ class OsvScannerAdapter(ScannerAdapter):
             except (json.JSONDecodeError, ValueError) as exc:
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason=f"Gagal mem-parse output JSON OSV-Scanner: {exc}",
+                    reason=f"Failed to parse OSV-Scanner JSON output: {exc}",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -475,9 +476,9 @@ class OsvScannerAdapter(ScannerAdapter):
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,
-            reason=f"{len(findings)} kerentanan unik ditemukan (mode --offline)."
+            reason=f"{len(findings)} unique vulnerabilities found (--offline mode)."
             if findings
-            else "Tidak ada kerentanan ditemukan (mode --offline).",
+            else "No vulnerabilities found (--offline mode).",
             binary_path=binary_path,
             binary_version=version,
             findings=findings,
