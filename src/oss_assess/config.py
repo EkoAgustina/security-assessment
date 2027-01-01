@@ -78,14 +78,24 @@ class AppSettings:
     def osv_db_dir(self) -> Path:
         return self.data_dir / "osv-db"
 
+    @property
+    def grype_db_dir(self) -> Path:
+        return self.data_dir / "grype-db"
+
+    @property
+    def sboms_dir(self) -> Path:
+        return self.data_dir / "sboms"
+
     def ensure_dirs(self) -> None:
-        """Pastikan seluruh subdirektori data aplikasi tersedia."""
+        """Ensure all isolated application data directories exist."""
         for directory in (
             self.data_dir,
             self.bin_dir,
             self.clones_dir,
             self.cache_dir,
             self.osv_db_dir,
+            self.grype_db_dir,
+            self.sboms_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 

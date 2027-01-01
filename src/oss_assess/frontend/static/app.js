@@ -6,9 +6,12 @@
     "inspect",
     "scorecard",
     "osv-scanner",
+    "syft",
+    "grype",
     "gitleaks",
     "zizmor",
     "actionlint",
+    "trivy",
     "opengrep",
     "malcontent",
     "finalize"
@@ -17,9 +20,12 @@
   var SCANNER_STEPS = {
     scorecard: true,
     "osv-scanner": true,
+    syft: true,
+    grype: true,
     gitleaks: true,
     zizmor: true,
     actionlint: true,
+    trivy: true,
     opengrep: true,
     malcontent: true
   };
@@ -418,7 +424,10 @@
         return rowScanner === "zizmor" || rowScanner === "actionlint";
       }
       if (activeQuickFilter === "deps") {
-        return rowScanner === "osv-scanner";
+        return rowScanner === "osv-scanner" || rowScanner === "grype";
+      }
+      if (activeQuickFilter === "iac") {
+        return rowScanner === "trivy";
       }
       if (activeQuickFilter === "code") {
         return rowScanner === "opengrep" || rowScanner === "malcontent";
@@ -509,6 +518,7 @@
           (activeQuickFilter === "secrets" ||
             activeQuickFilter === "ci" ||
             activeQuickFilter === "deps" ||
+            activeQuickFilter === "iac" ||
             activeQuickFilter === "code") &&
           scannerSelect
         ) {
@@ -536,6 +546,7 @@
           activeQuickFilter === "secrets" ||
           activeQuickFilter === "ci" ||
           activeQuickFilter === "deps" ||
+          activeQuickFilter === "iac" ||
           activeQuickFilter === "code"
         ) {
           activeQuickFilter = "all";

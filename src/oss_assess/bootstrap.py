@@ -28,7 +28,8 @@ from urllib.parse import urljoin, urlsplit
 
 from oss_assess.config import AppSettings
 from oss_assess.osv_db import download_offline_databases
-from oss_assess.subprocess_runner import CommandResult
+from oss_assess.security import sanitize_env
+from oss_assess.subprocess_runner import CommandResult, SafeSubprocessRunner, resolve_binary
 
 MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024
 MAX_BINARY_BYTES = 250 * 1024 * 1024
@@ -65,6 +66,9 @@ TOOL_INSTALL_ORDER: tuple[str, ...] = (
     "osv-scanner",
     "gitleaks",
     "actionlint",
+    "trivy",
+    "syft",
+    "grype",
     "opengrep",
     "scorecard",
 )
@@ -196,6 +200,125 @@ _RAW_SPECS: dict[str, dict[str, object]] = {
                 "cadcf7ea4efe3a68728893813643cebe1185e5b1d4be5b96245f65c9a4d5ea41",
                 "zip",
                 "actionlint.exe",
+            ),
+        },
+    },
+    "trivy": {
+        "version": "v0.77.0",
+        "repo": "aquasecurity/trivy",
+        "optional": False,
+        "allow_missing_platform": True,
+        "assets": {
+            ("darwin", "amd64"): (
+                "trivy_0.77.0_macOS-64bit.tar.gz",
+                "80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7",
+                "tar.gz",
+                "trivy",
+            ),
+            ("darwin", "arm64"): (
+                "trivy_0.77.0_macOS-ARM64.tar.gz",
+                "83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5",
+                "tar.gz",
+                "trivy",
+            ),
+            ("linux", "amd64"): (
+                "trivy_0.77.0_Linux-64bit.tar.gz",
+                "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
+                "tar.gz",
+                "trivy",
+            ),
+            ("linux", "arm64"): (
+                "trivy_0.77.0_Linux-ARM64.tar.gz",
+                "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595",
+                "tar.gz",
+                "trivy",
+            ),
+            ("windows", "amd64"): (
+                "trivy_0.77.0_windows-64bit.zip",
+                "a9edb7f1fa8cc1617368dc9012a949448f37e0649f3995028bf15d0915115ceb",
+                "zip",
+                "trivy.exe",
+            ),
+        },
+    },
+    "syft": {
+        "version": "v1.58.0",
+        "repo": "anchore/syft",
+        "optional": False,
+        "assets": {
+            ("darwin", "amd64"): (
+                "syft_1.58.0_darwin_amd64.tar.gz",
+                "2c9a9b71cc4437e3cf32a4f1ff05867cb4afc8a8f7fa93ee1dc4dcd6de632cc4",
+                "tar.gz",
+                "syft",
+            ),
+            ("darwin", "arm64"): (
+                "syft_1.58.0_darwin_arm64.tar.gz",
+                "24818be31c9473ad791e80802412e0942da8a2747facb53432b0c3053a699053",
+                "tar.gz",
+                "syft",
+            ),
+            ("linux", "amd64"): (
+                "syft_1.58.0_linux_amd64.tar.gz",
+                "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8",
+                "tar.gz",
+                "syft",
+            ),
+            ("linux", "arm64"): (
+                "syft_1.58.0_linux_arm64.tar.gz",
+                "3d9c44f7ce58599d3bd81461dfec1db79d0df5590485376831b079896448b1e2",
+                "tar.gz",
+                "syft",
+            ),
+            ("windows", "amd64"): (
+                "syft_1.58.0_windows_amd64.zip",
+                "ded1dc54ffa38b527ec49d075ae3725ed1b772582c0388a848cfdaebbae73d5f",
+                "zip",
+                "syft.exe",
+            ),
+            ("windows", "arm64"): (
+                "syft_1.58.0_windows_arm64.zip",
+                "3e22ca65ced65243dcad2002f8e2b80b705aa8666c80d22fde418c83fe179254",
+                "zip",
+                "syft.exe",
+            ),
+        },
+    },
+    "grype": {
+        "version": "v0.124.0",
+        "repo": "anchore/grype",
+        "optional": False,
+        "allow_missing_platform": True,
+        "assets": {
+            ("darwin", "amd64"): (
+                "grype_0.124.0_darwin_amd64.tar.gz",
+                "99d9e657523dd7299c7ec382ce1ee42749bbd8a1dce9f04dc4fcd4d35b83422e",
+                "tar.gz",
+                "grype",
+            ),
+            ("darwin", "arm64"): (
+                "grype_0.124.0_darwin_arm64.tar.gz",
+                "0b7a3ebc5060c8b5d45c3f888c8d51c7d07b722326618c4bd3b1cfcffc5ed2e8",
+                "tar.gz",
+                "grype",
+            ),
+            ("linux", "amd64"): (
+                "grype_0.124.0_linux_amd64.tar.gz",
+                "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe",
+                "tar.gz",
+                "grype",
+            ),
+            ("linux", "arm64"): (
+                "grype_0.124.0_linux_arm64.tar.gz",
+                "aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145",
+                "tar.gz",
+                "grype",
+            ),
+            ("windows", "amd64"): (
+                "grype_0.124.0_windows_amd64.zip",
+                "e9d699622f579ee1b0d59b2bac2a1acdde839a47f7fe38226310c694c278bcbb",
+                "zip",
+                "grype.exe",
             ),
         },
     },
@@ -800,20 +923,76 @@ def _missing_osv_ecosystems(
     return missing
 
 
+def has_grype_offline_db(grype_db_dir: Path) -> bool:
+    """Return True when a non-empty Grype vulnerability.db exists under grype_db_dir."""
+    if not grype_db_dir.is_dir():
+        return False
+    try:
+        for candidate in grype_db_dir.rglob("vulnerability.db"):
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def download_grype_offline_db(
+    settings: AppSettings,
+    runner: SafeSubprocessRunner | None = None,
+    *,
+    grype_binary: str | None = None,
+    target_dir: Path | None = None,
+) -> CommandResult:
+    """Fetch/update Grype local vulnerability DB into grype_db_dir with sanitized env."""
+    settings.ensure_dirs()
+    db_dir = target_dir.expanduser().resolve() if target_dir is not None else settings.grype_db_dir
+    db_dir.mkdir(parents=True, exist_ok=True)
+
+    binary_path = grype_binary or resolve_binary("grype")
+    if not binary_path:
+        return CommandResult(
+            args=("grype",),
+            returncode=None,
+            stdout="",
+            stderr="",
+            duration_ms=0,
+            not_found=True,
+            error_message="Binary 'grype' is not installed in PATH or data_dir/bin.",
+        )
+
+    active_runner = runner or SafeSubprocessRunner(max_output_bytes=settings.max_output_bytes)
+    clean_env = sanitize_env(
+        cache_dir=settings.cache_dir,
+        include_github_token=False,
+        extra={
+            "GRYPE_DB_CACHE_DIR": str(db_dir),
+            "GRYPE_CHECK_FOR_APP_UPDATE": "false",
+        },
+    )
+    return active_runner.run(
+        [binary_path, "db", "update"],
+        env=clean_env,
+        timeout=max(settings.scanner_timeout_seconds, 180),
+        cwd=db_dir,
+    )
+
+
 def run_bootstrap(
     *,
     settings: AppSettings | None = None,
     bin_dir: Path | None = None,
     with_scorecard: bool = False,
     skip_osv_db: bool = False,
+    skip_grype_db: bool = False,
     force: bool = False,
     dry_run: bool = False,
     platform_name: str | None = None,
     machine: str | None = None,
     downloader: Callable[[str, Path], str] = download_file,
     osv_db_downloader: Callable[..., CommandResult] = download_offline_databases,
+    grype_db_downloader: Callable[..., CommandResult] = download_grype_offline_db,
 ) -> dict[str, object]:
-    """Jalankan alur bootstrap biner scanner dan seed awal database offline OSV."""
+    """Run cross-platform scanner binary installation and offline DB seeding."""
     os_name, arch = detect_platform(platform_name=platform_name, machine=machine)
     active_settings = settings or AppSettings.from_env()
     target_bin_dir = (
@@ -825,20 +1004,18 @@ def run_bootstrap(
 
     tool_results: dict[str, str] = {}
     if dry_run:
-        print(f"[DRY-RUN] Platform terdeteksi: {os_name}/{arch}")
-        print(f"[DRY-RUN] Direktori biner target: {target_bin_dir}")
+        print(f"[DRY-RUN] Detected platform: {os_name}/{arch}")
+        print(f"[DRY-RUN] Target binary directory: {target_bin_dir}")
         for asset in assets:
             would_skip = not force and _is_already_installed(
                 target_bin_dir, asset, existing_manifest
             )
-            action = "skip (sudah terpasang)" if would_skip else "unduh & verifikasi SHA-256"
+            action = "skip (already installed)" if would_skip else "download & verify SHA-256"
             tool_results[asset.tool] = "would-skip" if would_skip else "would-install"
             print(f"  - {asset.tool} {asset.version}: {action} <- {asset.url}")
         for tool_name in unavailable_tools:
             tool_results[tool_name] = "unavailable"
-            print(
-                f"  - {tool_name}: belum tersedia untuk platform {os_name}/{arch} (dilewati)."
-            )
+            print(f"  - {tool_name}: unavailable for platform {os_name}/{arch} (skipped).")
         if skip_osv_db:
             osv_status = "skipped (--skip-osv-db)"
         else:
@@ -846,20 +1023,30 @@ def run_bootstrap(
                 active_settings.osv_db_dir, DEFAULT_OSV_ECOSYSTEMS, force=force
             )
             osv_status = (
-                f"would-seed ({', '.join(needed)})" if needed else "would-skip (sudah tersedia)"
+                f"would-seed ({', '.join(needed)})" if needed else "would-skip (already present)"
             )
-        print(f"[DRY-RUN] Seed database offline OSV ({active_settings.osv_db_dir}): {osv_status}")
+        print(f"[DRY-RUN] Offline OSV DB ({active_settings.osv_db_dir}): {osv_status}")
+        if skip_grype_db:
+            grype_db_status = "skipped (--skip-grype-db)"
+        elif "grype" in unavailable_tools:
+            grype_db_status = "unavailable"
+        elif not force and has_grype_offline_db(active_settings.grype_db_dir):
+            grype_db_status = "would-skip (already present)"
+        else:
+            grype_db_status = "would-seed"
+        print(f"[DRY-RUN] Offline Grype DB ({active_settings.grype_db_dir}): {grype_db_status}")
         return {
             "platform": (os_name, arch),
             "bin_dir": target_bin_dir,
             "tools": tool_results,
             "osv_db": osv_status,
+            "grype_db": grype_db_status,
         }
 
     active_settings.ensure_dirs()
     target_bin_dir.mkdir(parents=True, exist_ok=True)
 
-    # Pasang biner secara berurutan (osv-scanner selalu selesai sebelum seed osv-db)
+    # Install binaries in order (osv-scanner & grype finish before their DB seeding)
     for asset in assets:
         status = install_tool_asset(
             asset,
@@ -869,20 +1056,20 @@ def run_bootstrap(
             downloader=downloader,
         )
         tool_results[asset.tool] = status
-        label = "terpasang" if status == "installed" else "dilewati (sudah sesuai manifest)"
+        label = "installed" if status == "installed" else "skipped (matches manifest)"
         installed_path = target_bin_dir / asset.target_name
         print(f"[bootstrap] {asset.tool} {asset.version}: {label} ({installed_path})")
 
     for tool_name in unavailable_tools:
         tool_results[tool_name] = "unavailable"
         print(
-            f"[bootstrap] Catatan: {tool_name} belum tersedia di rilis resmi untuk "
-            f"platform {os_name}/{arch} (dilewati)."
+            f"[bootstrap] Note: {tool_name} has no official release asset for "
+            f"{os_name}/{arch} (skipped)."
         )
 
     if skip_osv_db:
         osv_status = "skipped"
-        print("[bootstrap] Seed database offline OSV dilewati (--skip-osv-db).")
+        print("[bootstrap] Offline OSV DB seeding skipped (--skip-osv-db).")
     else:
         needed = _missing_osv_ecosystems(
             active_settings.osv_db_dir, DEFAULT_OSV_ECOSYSTEMS, force=force
@@ -890,15 +1077,13 @@ def run_bootstrap(
         if not needed:
             osv_status = "skipped"
             print(
-                f"[bootstrap] Database offline OSV ({', '.join(DEFAULT_OSV_ECOSYSTEMS)}) "
-                "sudah tersedia."
+                f"[bootstrap] Offline OSV DB ({', '.join(DEFAULT_OSV_ECOSYSTEMS)}) "
+                "is already present."
             )
         else:
             print(
-                f"[bootstrap] Memperbarui database offline OSV untuk ekosistem: "
-                f"{', '.join(needed)}..."
+                f"[bootstrap] Updating offline OSV DB for ecosystems: {', '.join(needed)}..."
             )
-            # Pastikan biner osv-scanner yang baru dipasang dapat ditemukan bila --bin-dir kustom
             prev_path = os.environ.get("PATH")
             custom_path_added = False
             if target_bin_dir != active_settings.bin_dir:
@@ -923,57 +1108,94 @@ def run_bootstrap(
 
             if cmd_result.error_message:
                 raise BootstrapError(
-                    f"Gagal memperbarui database offline OSV: {cmd_result.error_message}"
+                    f"Failed to update offline OSV DB: {cmd_result.error_message}"
                 )
             if cmd_result.returncode != 0:
                 detail = (cmd_result.stderr or cmd_result.stdout or "").strip()
                 raise BootstrapError(
-                    f"Gagal memperbarui database offline OSV (exit={cmd_result.returncode}): "
+                    f"Failed to update offline OSV DB (exit={cmd_result.returncode}): "
                     f"{detail[:300]}"
                 )
             osv_status = f"seeded ({', '.join(needed)})"
-            print(f"[bootstrap] Database offline OSV selesai diperbarui ({', '.join(needed)}).")
+            print(f"[bootstrap] Offline OSV DB updated ({', '.join(needed)}).")
+
+    grype_asset = next((a for a in assets if a.tool == "grype"), None)
+    if skip_grype_db:
+        grype_db_status = "skipped"
+        print("[bootstrap] Offline Grype DB seeding skipped (--skip-grype-db).")
+    elif grype_asset is None:
+        grype_db_status = "unavailable"
+        print("[bootstrap] Offline Grype DB skipped (grype binary unavailable on this platform).")
+    elif not force and has_grype_offline_db(active_settings.grype_db_dir):
+        grype_db_status = "skipped"
+        print("[bootstrap] Offline Grype DB is already present.")
+    else:
+        print(f"[bootstrap] Updating offline Grype DB in {active_settings.grype_db_dir}...")
+        grype_bin = str(target_bin_dir / grype_asset.target_name)
+        grype_res = grype_db_downloader(
+            active_settings,
+            grype_binary=grype_bin,
+            target_dir=active_settings.grype_db_dir,
+        )
+        if grype_res.error_message:
+            raise BootstrapError(
+                f"Failed to update offline Grype DB: {grype_res.error_message}"
+            )
+        if grype_res.returncode != 0:
+            detail = (grype_res.stderr or grype_res.stdout or "").strip()
+            raise BootstrapError(
+                f"Failed to update offline Grype DB (exit={grype_res.returncode}): "
+                f"{detail[:300]}"
+            )
+        grype_db_status = "seeded"
+        print("[bootstrap] Offline Grype DB updated successfully.")
 
     return {
         "platform": (os_name, arch),
         "bin_dir": target_bin_dir,
         "tools": tool_results,
         "osv_db": osv_status,
+        "grype_db": grype_db_status,
     }
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Unduh dan verifikasi SHA-256 biner scanner Tahap 1 ke data_dir/bin "
-            "serta seed awal database offline OSV-Scanner."
+            "Download and SHA-256 verify scanner binaries into data_dir/bin "
+            "and seed offline OSV and Grype vulnerability databases."
         )
     )
     parser.add_argument(
         "--with-scorecard",
         action="store_true",
-        help="Ikut mengunduh biner opsional OpenSSF Scorecard (v5.7.0).",
+        help="Also download optional OpenSSF Scorecard binary (v5.7.0).",
     )
     parser.add_argument(
         "--skip-osv-db",
         action="store_true",
-        help="Lewati seed database offline OSV-Scanner (npm & crates.io).",
+        help="Skip offline OSV-Scanner database seeding (npm & crates.io).",
+    )
+    parser.add_argument(
+        "--skip-grype-db",
+        action="store_true",
+        help="Skip offline Grype vulnerability database seeding.",
     )
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Unduh ulang biner dan perbarui ulang database offline OSV meski sudah ada.",
+        help="Force re-downloading binaries and refreshing offline databases.",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Tampilkan rencana instalasi tanpa menulis file atau mengakses jaringan.",
+        help="Print planned actions without writing files or accessing the network.",
     )
     parser.add_argument(
         "--bin-dir",
         type=Path,
         default=None,
-        help="Direktori target biner opsional (default: AppSettings.from_env().bin_dir).",
+        help="Optional target binary directory (default: AppSettings.from_env().bin_dir).",
     )
     return parser
 
@@ -986,11 +1208,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             bin_dir=args.bin_dir,
             with_scorecard=args.with_scorecard,
             skip_osv_db=args.skip_osv_db,
+            skip_grype_db=args.skip_grype_db,
             force=args.force,
             dry_run=args.dry_run,
         )
     except BootstrapError as exc:
-        print(f"Error bootstrap: {exc}", file=sys.stderr)
+        print(f"Bootstrap error: {exc}", file=sys.stderr)
         return 1
     return 0
 

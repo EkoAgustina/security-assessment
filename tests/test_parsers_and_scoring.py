@@ -1403,3 +1403,320 @@ def test_cvss3_exact_base_score_and_fallback() -> None:
     assert compute_cvss3_base_score(cvss4) is None
     assert compute_cvss3_base_score("not-a-vector") is None
     assert compute_cvss3_base_score(None) is None
+
+
+def test_trivy_parser_adapter_and_cve_2026_33634_guard(
+    monkeypatch, test_settings: AppSettings
+) -> None:
+    import json
+
+    from oss_assess.scanners.trivy import TrivyAdapter, parse_trivy_json
+
+    repo_dir = test_settings.clones_dir / "trivy-repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+
+    raw = json.dumps(
+        {
+            "Results": [
+                {
+                    "Target": str(repo_dir / "Dockerfile"),
+                    "Type": "dockerfile",
+                    "Misconfigurations": [
+                        {
+                            "AVDID": "AVD-DS-0002",
+                            "ID": "DS002",
+                            "Title": "Image user should not be 'root'",
+                            "Description": (
+                                "Running containers with 'root' user can lead to escalation."
+                            ),
+                            "Resolution": "Add 'USER <non root user>' instruction.",
+                            "Severity": "HIGH",
+                            "Status": "FAIL",
+                            "PrimaryURL": "https://avd.aquasec.com/misconfig/ds002",
+                            "CauseMetadata": {"StartLine": 12},
+                        },
+                        {
+                            "AVDID": "AVD-DS-0001",
+                            "ID": "DS001",
+                            "Title": "Passed check",
+                            "Severity": "LOW",
+                            "Status": "PASS",
+                        },
+                    ],
+                },
+                {
+                    "Target": str(repo_dir / ".git" / "hooks" / "Dockerfile"),
+                    "Type": "dockerfile",
+                    "Misconfigurations": [
+                        {
+                            "AVDID": "AVD-DS-9999",
+                            "Title": "Must be ignored inside .git",
+                            "Severity": "CRITICAL",
+                            "Status": "FAIL",
+                        }
+                    ],
+                },
+            ]
+        }
+    )
+    findings = parse_trivy_json(raw, repo_dir=repo_dir)
+    assert len(findings) == 1
+    item = findings[0]
+    assert item.scanner == "trivy"
+    assert item.category == "iac-misconfiguration"
+    assert item.severity == Severity.HIGH
+    assert item.file_path == "Dockerfile"
+    assert item.line_number == 12
+    assert item.finding_id == "trivy:AVD-DS-0002:Dockerfile:12"
+    assert item.metadata["resolution"] == "Add 'USER <non root user>' instruction."
+    assert item.metadata["reference_url"] == "https://avd.aquasec.com/misconfig/ds002"
+
+    adapter = TrivyAdapter()
+    # Adaptive skip when no IaC files
+    skip_no_iac = adapter.run(
+        repo_dir,
+        _sample_repo(),
+        RepoProfile(has_iac_files=False),
+        StubRunner(CommandResult(args=(), returncode=0, stdout="{}", stderr="", duration_ms=1)),
+        test_settings,
+    )
+    assert skip_no_iac.status == ScannerStatus.SKIPPED
+
+    # CVE-2026-33634 safety guard blocks Trivy 0.69.4
+    monkeypatch.setattr("oss_assess.scanners.trivy.resolve_binary", lambda _n: "/usr/bin/trivy")
+    bad_ver_runner = StubRunner(
+        CommandResult(args=(), returncode=0, stdout="{}", stderr="", duration_ms=1),
+        version="0.69.4",
+    )
+    avail_blocked = adapter.check_availability(test_settings, bad_ver_runner)
+    assert avail_blocked.available is True and avail_blocked.ready is False
+    assert "CVE-2026-33634" in avail_blocked.note
+    err_blocked = adapter.run(
+        repo_dir,
+        _sample_repo(),
+        RepoProfile(has_iac_files=True, iac_files=["Dockerfile"]),
+        bad_ver_runner,
+        test_settings,
+    )
+    assert err_blocked.status == ScannerStatus.ERROR
+    assert "CVE-2026-33634" in err_blocked.reason
+    assert bad_ver_runner.calls == []
+
+    # Valid version runs strictly offline with --output and no GITHUB_TOKEN
+    class TrivyRunner:
+        def __init__(self) -> None:
+            self.calls: list[tuple[list[str], dict[str, str]]] = []
+
+        def run(self, args, *, env, timeout, cwd=None, extra_secrets=()):
+            self.calls.append((list(args), dict(env)))
+            out_idx = list(args).index("--output") + 1
+            Path(args[out_idx]).write_text(raw, encoding="utf-8")
+            return CommandResult(
+                args=tuple(args), returncode=0, stdout="", stderr="", duration_ms=5
+            )
+
+        def get_version(self, binary_path, *, env, timeout=10, version_args=("--version",)):
+            return "0.77.0"
+
+    ok_runner = TrivyRunner()
+    res_ok = adapter.run(
+        repo_dir,
+        _sample_repo(),
+        RepoProfile(has_iac_files=True, iac_files=["Dockerfile"]),
+        ok_runner,
+        test_settings,
+    )
+    assert res_ok.status == ScannerStatus.FINDINGS
+    assert len(res_ok.findings) == 1
+    args, env = ok_runner.calls[0]
+    assert "--offline-scan" in args
+    assert "--skip-dirs" in args and ".git" in args
+    assert "--scanners" in args and "misconfig" in args
+    assert "--" in args
+    assert env["TRIVY_DISABLE_TELEMETRY"] == "true"
+    assert "GITHUB_TOKEN" not in env
+
+
+def test_syft_cyclonedx_parser_and_grype_parser() -> None:
+    import json
+
+    from oss_assess.scanners.grype import parse_grype_json
+    from oss_assess.scanners.syft import parse_syft_cyclonedx_json
+
+    sbom_raw = json.dumps(
+        {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.5",
+            "components": [
+                {
+                    "type": "library",
+                    "name": "lodash",
+                    "version": "4.17.20",
+                    "purl": "pkg:npm/lodash@4.17.20",
+                    "licenses": [{"license": {"id": "MIT"}}],
+                },
+                {
+                    "type": "library",
+                    "name": "requests",
+                    "version": "2.31.0",
+                    "purl": "pkg:pypi/requests@2.31.0",
+                    "licenses": [{"expression": "Apache-2.0"}],
+                },
+                {
+                    "type": "library",
+                    "name": "serde",
+                    "version": "1.0.200",
+                    "purl": "pkg:cargo/serde@1.0.200",
+                    "licenses": [],
+                },
+            ],
+        }
+    )
+    sbom_summary = parse_syft_cyclonedx_json(sbom_raw)
+    assert sbom_summary["bom_format"] == "CycloneDX"
+    assert sbom_summary["spec_version"] == "1.5"
+    assert sbom_summary["component_count"] == 3
+    assert sbom_summary["ecosystem_counts"] == {"PyPI": 1, "crates.io": 1, "npm": 1}
+    assert sbom_summary["license_counts"] == {"Apache-2.0": 1, "MIT": 1, "Unknown": 1}
+
+    grype_raw = json.dumps(
+        {
+            "matches": [
+                {
+                    "vulnerability": {
+                        "id": "CVE-2026-1234",
+                        "severity": "Critical",
+                        "description": "Remote code execution in lodash",
+                        "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2026-1234",
+                        "cvss": [
+                            {
+                                "version": "3.1",
+                                "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                                "metrics": {"baseScore": 9.8},
+                            }
+                        ],
+                        "fix": {"versions": ["4.17.21"]},
+                    },
+                    "relatedVulnerabilities": [{"id": "GHSA-xxxx-1111"}],
+                    "artifact": {
+                        "name": "lodash",
+                        "version": "4.17.20",
+                        "type": "npm",
+                        "locations": [{"path": "/package-lock.json"}],
+                    },
+                },
+                {
+                    "vulnerability": {
+                        "id": "CVE-2026-1234",
+                        "severity": "Critical",
+                        "description": "Remote code execution in lodash",
+                    },
+                    "relatedVulnerabilities": [{"id": "GHSA-xxxx-1111"}],
+                    "artifact": {
+                        "name": "lodash",
+                        "version": "4.17.19",
+                        "type": "npm",
+                        "locations": [{"path": "web/package-lock.json"}],
+                    },
+                },
+            ]
+        }
+    )
+    grype_findings = parse_grype_json(grype_raw)
+    assert len(grype_findings) == 1
+    gf = grype_findings[0]
+    assert gf.scanner == "grype"
+    assert gf.finding_id == "grype:CVE-2026-1234:lodash"
+    assert gf.severity == Severity.CRITICAL
+    assert gf.metadata["cvss_vector"] == "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    assert gf.metadata["aliases"] == ["GHSA-xxxx-1111"]
+    assert gf.metadata["fixed_version"] == "4.17.21"
+    assert gf.metadata["affected_versions"] == ["4.17.19", "4.17.20"]
+
+
+def test_scoring_cross_scanner_dedup_and_trivy_iac_domain() -> None:
+    from oss_assess.models import NormalizedFinding
+
+    osv_finding = NormalizedFinding(
+        finding_id="osv:GHSA-xxxx-1111:lodash",
+        scanner="osv-scanner",
+        severity=Severity.CRITICAL,
+        category="dependency-vulnerability",
+        title="GHSA-xxxx-1111 in lodash@4.17.20",
+        metadata={
+            "package_name": "lodash",
+            "aliases": ["CVE-2026-1234"],
+            "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        },
+    )
+    grype_finding = NormalizedFinding(
+        finding_id="grype:CVE-2026-1234:lodash",
+        scanner="grype",
+        severity=Severity.CRITICAL,
+        category="dependency-vulnerability",
+        title="CVE-2026-1234 in lodash@4.17.20",
+        metadata={
+            "vuln_id": "CVE-2026-1234",
+            "package_name": "lodash",
+            "aliases": ["GHSA-xxxx-1111"],
+            "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        },
+    )
+
+    single_summary = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="osv-scanner",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[osv_finding],
+            )
+        ]
+    )
+    both_summary = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="osv-scanner",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[osv_finding],
+            ),
+            ScannerRunResult(
+                scanner_name="grype",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[grype_finding],
+            ),
+        ]
+    )
+    assert both_summary.risk_score == single_summary.risk_score
+    dep_row = next(r for r in both_summary.score_breakdown if r["domain"] == "dependencies")
+    assert dep_row["domain_risk_pct"] == single_summary.score_breakdown[0]["domain_risk_pct"]
+    assert dep_row["deduplicated_count"] == 1
+    assert dep_row["raw_count"] == 2
+    assert "cross-scanner deduplication" in str(dep_row["explanation"])
+
+    # Trivy maps to iac_misconfig domain with ceiling 80%
+    trivy_summary = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="trivy",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[
+                    NormalizedFinding(
+                        finding_id=f"trivy:AVD-{i}:Dockerfile:{i}",
+                        scanner="trivy",
+                        severity=Severity.CRITICAL,
+                        category="iac-misconfiguration",
+                        title=f"AVD-{i}: Critical misconfig",
+                    )
+                    for i in range(10)
+                ],
+            )
+        ]
+    )
+    iac_row = next(r for r in trivy_summary.score_breakdown if r["domain"] == "iac_misconfig")
+    assert iac_row["label"] == "IaC & Container Configuration"
+    assert iac_row["ceiling_pct"] == 80
+    assert iac_row["domain_risk_pct"] <= 80.0

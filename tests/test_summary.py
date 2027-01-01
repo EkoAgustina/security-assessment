@@ -356,3 +356,79 @@ def test_summary_and_detail_include_opengrep_malcontent_and_keymap(client: TestC
     assert "Behavioral &amp; Capability Signals" in resp.text
     assert "Code &amp; Behavior (2)" in resp.text
     assert "Risk Score:" in resp.text
+
+
+def test_executive_summary_iac_four_facets_and_dedup_deps() -> None:
+    assessment = {
+        "owner": "octocat",
+        "repo_name": "iac-sbom",
+        "coverage_complete": True,
+        "risk_level": "HIGH",
+        "severity_counts": {"CRITICAL": 0, "HIGH": 3, "MEDIUM": 0, "LOW": 0, "INFO": 0},
+        "repo_profile": {
+            "sbom_summary": {
+                "bom_format": "CycloneDX",
+                "component_count": 42,
+                "license_counts": {"MIT": 30, "Apache-2.0": 12},
+            }
+        },
+        "scanner_runs": [
+            {"scanner_name": "osv-scanner", "status": "FINDINGS"},
+            {"scanner_name": "syft", "status": "PASS"},
+            {"scanner_name": "grype", "status": "FINDINGS"},
+            {"scanner_name": "trivy", "status": "FINDINGS"},
+        ],
+        "findings": [
+            {
+                "finding_id": "osv:GHSA-1111:express",
+                "scanner": "osv-scanner",
+                "severity": "HIGH",
+                "title": "GHSA-1111 in express@4.18.0",
+                "description": "XSS vulnerability",
+                "metadata": {
+                    "package_name": "express",
+                    "aliases": ["CVE-2026-9999"],
+                    "fixed_version": "4.19.0",
+                },
+            },
+            {
+                "finding_id": "grype:CVE-2026-9999:express",
+                "scanner": "grype",
+                "severity": "HIGH",
+                "title": "CVE-2026-9999 in express@4.18.0",
+                "description": "XSS vulnerability",
+                "metadata": {
+                    "vuln_id": "CVE-2026-9999",
+                    "package_name": "express",
+                    "aliases": ["GHSA-1111"],
+                    "fixed_version": "4.19.0",
+                },
+            },
+            {
+                "finding_id": "trivy:AVD-DS-0002:Dockerfile:10",
+                "scanner": "trivy",
+                "severity": "HIGH",
+                "file_path": "Dockerfile",
+                "title": "AVD-DS-0002: Image user should not be 'root'",
+                "description": "Container runs as root user",
+                "metadata": {
+                    "rule_id": "AVD-DS-0002",
+                    "has_fix": True,
+                    "resolution": "Use non-root USER",
+                },
+            },
+        ],
+    }
+    summary = build_executive_summary(assessment)
+    _assert_four_facets(summary["key_findings"])
+    dep_kf = next(k for k in summary["key_findings"] if k["domain"] == "Third-Party Dependencies")
+    assert "1 unique dependency advisory(ies)" in dep_kf["what_found"]
+    assert "deduplicated from 2 raw OSV/Grype matches" in dep_kf["what_found"]
+    assert "42 component(s)" in dep_kf["what_found"]
+
+    iac_kf = next(
+        k for k in summary["key_findings"] if k["domain"] == "IaC & Container Configuration"
+    )
+    assert "Dockerfile" in iac_kf["what_found"]
+    assert "AVD-DS-0002" in iac_kf["what_found"]
+    assert "root" in iac_kf["potential_impact"].lower()

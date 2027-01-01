@@ -407,3 +407,130 @@ def test_worker_pipeline_selective_scanners_marks_not_selected_without_running(
     assert by_name["scorecard"]["status"] == ScannerStatus.NOT_SELECTED.value
     assert by_name["opengrep"]["status"] == ScannerStatus.NOT_SELECTED.value
     assert "NOT_SELECTED" in saved["summary_note"]
+
+
+def test_inspect_repository_detects_iac_files_and_ignores_git_and_workflows(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "iac-repo"
+    (repo_dir / ".git" / "hooks").mkdir(parents=True)
+    (repo_dir / ".git" / "hooks" / "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
+    (repo_dir / "node_modules" / "pkg").mkdir(parents=True)
+    (repo_dir / "node_modules" / "pkg" / "Dockerfile").write_text("FROM node\n", encoding="utf-8")
+    (repo_dir / ".github" / "workflows").mkdir(parents=True)
+    (repo_dir / ".github" / "workflows" / "ci.yml").write_text(
+        "apiVersion: v1\nkind: Workflow\nname: CI\n", encoding="utf-8"
+    )
+    (repo_dir / "Dockerfile").write_text("FROM python:3.11\n", encoding="utf-8")
+    (repo_dir / ("docker" + "-compose.yml")).write_text("services: {}\n", encoding="utf-8")
+    (repo_dir / "infra").mkdir()
+    (repo_dir / "infra" / "main.tf").write_text('resource "null" "a" {}\n', encoding="utf-8")
+    (repo_dir / "deploy").mkdir()
+    (repo_dir / "deploy" / "deployment.yaml").write_text(
+        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n", encoding="utf-8"
+    )
+    (repo_dir / "deploy" / "plain.yaml").write_text("foo: bar\n", encoding="utf-8")
+
+    profile = inspect_repository(repo_dir)
+    assert profile.has_iac_files is True
+    assert "Dockerfile" in profile.iac_files
+    assert ("docker" + "-compose.yml") in profile.iac_files
+    assert "infra/main.tf" in profile.iac_files
+    assert "deploy/deployment.yaml" in profile.iac_files
+    assert "deploy/plain.yaml" not in profile.iac_files
+    assert ".github/workflows/ci.yml" not in profile.iac_files
+    assert all(not p.startswith(".git/") and "node_modules" not in p for p in profile.iac_files)
+
+
+def test_syft_to_grype_sbom_handoff_and_directory_fallback(
+    monkeypatch, test_settings: AppSettings, test_store: AssessmentStore
+) -> None:
+    import json
+
+    from oss_assess.scanners.grype import GrypeAdapter
+    from oss_assess.scanners.syft import SyftAdapter
+
+    test_settings.ensure_dirs()
+    db_file = test_settings.grype_db_dir / "5" / "vulnerability.db"
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    db_file.write_bytes(b"sqlite-db")
+
+    sbom_payload = json.dumps(
+        {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.5",
+            "components": [
+                {
+                    "type": "library",
+                    "name": "lodash",
+                    "version": "4.17.20",
+                    "purl": "pkg:npm/lodash@4.17.20",
+                    "licenses": [{"license": {"id": "MIT"}}],
+                }
+            ],
+        }
+    )
+    grype_payload = json.dumps({"matches": []})
+
+    class PipelineRunner:
+        def __init__(self) -> None:
+            self.grype_targets: list[str] = []
+
+        def run(self, args, *, env, timeout, cwd=None, extra_secrets=()):
+            arg_list = list(args)
+            if arg_list[0].endswith("syft"):
+                out_arg = next(a for a in arg_list if a.startswith("cyclonedx-json="))
+                Path(out_arg.split("=", 1)[1]).write_text(sbom_payload, encoding="utf-8")
+            elif arg_list[0].endswith("grype"):
+                self.grype_targets.append(arg_list[-1])
+                out_idx = arg_list.index("--file") + 1
+                Path(arg_list[out_idx]).write_text(grype_payload, encoding="utf-8")
+            return CommandResult(
+                args=tuple(args), returncode=0, stdout="", stderr="", duration_ms=4
+            )
+
+        def get_version(self, binary_path, *, env, timeout=10, version_args=("--version",)):
+            return "1.58.0" if binary_path.endswith("syft") else "0.124.0"
+
+    monkeypatch.setattr("oss_assess.scanners.syft.resolve_binary", lambda _n: "/usr/bin/syft")
+    monkeypatch.setattr("oss_assess.scanners.grype.resolve_binary", lambda _n: "/usr/bin/grype")
+
+    def fake_clone(_repo_arg, dest_dir: Path, *, settings: AppSettings, runner):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        return dest_dir
+
+    # 1. Both syft and grype selected -> grype scans sbom:<sbom_file>
+    runner1 = PipelineRunner()
+    aid1 = test_store.create_assessment(_repo(), selected_scanners=["syft", "grype"])
+    execute_assessment_pipeline(
+        aid1,
+        _repo(),
+        settings=test_settings,
+        store=test_store,
+        runner=runner1,
+        scanners=[SyftAdapter(), GrypeAdapter()],
+        selected_scanners=["syft", "grype"],
+        cloner=fake_clone,
+        metadata_fetcher=lambda _r, _s: ({}, "OK", "ok"),
+    )
+    sbom_path = test_settings.sboms_dir / f"{aid1}.cdx.json"
+    assert sbom_path.is_file()
+    assert runner1.grype_targets == [f"sbom:{sbom_path.resolve()}"]
+    saved1 = test_store.get_assessment(aid1)
+    assert saved1 is not None
+    assert saved1["repo_profile"]["sbom_summary"]["component_count"] == 1
+
+    # 2. Only grype selected (syft NOT_SELECTED) -> grype falls back to dir:<repo>
+    runner2 = PipelineRunner()
+    aid2 = test_store.create_assessment(_repo(), selected_scanners=["grype"])
+    execute_assessment_pipeline(
+        aid2,
+        _repo(),
+        settings=test_settings,
+        store=test_store,
+        runner=runner2,
+        scanners=[SyftAdapter(), GrypeAdapter()],
+        selected_scanners=["grype"],
+        cloner=fake_clone,
+        metadata_fetcher=lambda _r, _s: ({}, "OK", "ok"),
+    )
+    assert len(runner2.grype_targets) == 1
+    assert runner2.grype_targets[0].startswith("dir:")

@@ -19,6 +19,7 @@ from oss_assess.report import render_json_report, render_markdown_report
 from oss_assess.scanners import build_stage1_scanners, collect_scanner_availability
 from oss_assess.security import (
     SecurityError,
+    ensure_within_base,
     generate_csrf_token,
     is_allowed_host_header,
     is_allowed_origin_header,
@@ -75,7 +76,12 @@ def _compute_category_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
         ),
         "secrets": sum(1 for f in findings if f.get("scanner") == "gitleaks"),
         "ci": sum(1 for f in findings if f.get("scanner") in {"zizmor", "actionlint"}),
-        "deps": sum(1 for f in findings if f.get("scanner") == "osv-scanner"),
+        "deps": sum(1 for f in findings if f.get("scanner") in {"osv-scanner", "grype"}),
+        "iac": sum(
+            1
+            for f in findings
+            if f.get("scanner") == "trivy" or f.get("category") == "iac-misconfiguration"
+        ),
         "code": sum(1 for f in findings if f.get("scanner") in {"opengrep", "malcontent"}),
     }
 
@@ -142,7 +148,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     """Create a FastAPI instance with isolated settings for runtime and testing."""
     active_settings = settings or AppSettings.from_env()
     active_settings.ensure_dirs()
-    store = AssessmentStore(active_settings.db_path)
+    store = AssessmentStore(active_settings.db_path, sboms_dir=active_settings.sboms_dir)
     worker = AssessmentWorker(active_settings, store)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.autoescape = True
@@ -373,6 +379,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             selected_count = total_scanners
             selected_csv = ",".join(registered_scanner_names)
 
+        sbom_path = ensure_within_base(
+            active_settings.sboms_dir / f"{safe_id}.cdx.json",
+            active_settings.sboms_dir,
+        )
+        sbom_available = is_done and sbom_path.is_file()
+
         response = templates.TemplateResponse(
             request=request,
             name="detail.html",
@@ -386,6 +398,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 "selected_count": selected_count,
                 "total_scanners": total_scanners,
                 "selected_scanners_csv": selected_csv,
+                "sbom_available": sbom_available,
             },
         )
         if is_new:
@@ -438,6 +451,29 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         return Response(
             content=body,
             media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/assessments/{assessment_id}/export/sbom")
+    def export_sbom(assessment_id: str) -> Response:
+        safe_id = _validate_assessment_id(assessment_id)
+        assessment = store.get_assessment(safe_id)
+        if assessment is None:
+            raise HTTPException(status_code=404, detail="Assessment not found.")
+        try:
+            sbom_path = ensure_within_base(
+                active_settings.sboms_dir / f"{safe_id}.cdx.json",
+                active_settings.sboms_dir,
+            )
+        except SecurityError as exc:
+            raise HTTPException(status_code=400, detail="Invalid SBOM path.") from exc
+        if not sbom_path.is_file():
+            raise HTTPException(status_code=404, detail="SBOM not available for this assessment.")
+        body = sbom_path.read_bytes()
+        filename = f"sbom-{safe_id[:8]}.cdx.json"
+        return Response(
+            content=body,
+            media_type="application/json; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 

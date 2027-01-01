@@ -20,6 +20,9 @@
       </div>
       {% if assessment.status == 'DONE' %}
       <div class="actions">
+        {% if sbom_available %}
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/sbom">Export SBOM (CycloneDX)</a>
+        {% endif %}
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json">Export JSON</a>
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/markdown">Export Markdown</a>
         <form
@@ -54,9 +57,12 @@
           <li data-step="inspect">Detect ecosystems &amp; commit SHA</li>
           <li data-step="scorecard">OpenSSF Scorecard</li>
           <li data-step="osv-scanner">OSV-Scanner (offline)</li>
+          <li data-step="syft">Syft (CycloneDX SBOM)</li>
+          <li data-step="grype">Grype (SBOM CVE scan)</li>
           <li data-step="gitleaks">Gitleaks</li>
           <li data-step="zizmor">zizmor</li>
           <li data-step="actionlint">actionlint</li>
+          <li data-step="trivy">Trivy (IaC misconfig)</li>
           <li data-step="opengrep">Opengrep (local SAST rules)</li>
           <li data-step="malcontent">Malcontent (optional behavior analysis)</li>
           <li data-step="finalize">Finalize &amp; calculate risk score</li>
@@ -244,12 +250,70 @@
             <span class="muted">no .github/workflows</span>
           {% endif %}
         </span>
+        <span>
+          IaC / Config:
+          {% if assessment.repo_profile.has_iac_files %}
+            <code>{{ assessment.repo_profile.iac_files|length }} file(s)</code>
+          {% else %}
+            <span class="muted">none detected</span>
+          {% endif %}
+        </span>
       </div>
       {% endif %}
     {% endif %}
   </section>
 
   {% if assessment.status == 'DONE' %}
+  {% set sbom = (assessment.repo_profile or {}).get('sbom_summary') or {} %}
+  {% if sbom.get('component_count') is not none %}
+  <section class="card">
+    <div class="section-header">
+      <div>
+        <h2>Software Bill of Materials (SBOM)</h2>
+        <p class="muted">
+          {{ sbom.get('bom_format', 'CycloneDX') }}{% if sbom.get('spec_version') %} {{ sbom.get('spec_version') }}{% endif %}
+          inventory generated offline by Syft.
+        </p>
+      </div>
+      {% if sbom_available %}
+      <a class="btn btn-secondary btn-sm" href="/assessments/{{ assessment.id }}/export/sbom">Download CycloneDX JSON</a>
+      {% endif %}
+    </div>
+    <div class="summary-grid">
+      <div class="stat-box">
+        <span class="stat-label">Total Components</span>
+        <strong class="stat-value">{{ sbom.get('component_count', 0) }}</strong>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Ecosystem Breakdown</span>
+        <div class="sev-breakdown">
+          {% if sbom.get('ecosystem_counts') %}
+            {% for eco, cnt in sbom.get('ecosystem_counts').items() %}
+              <span class="badge badge-meta">{{ eco }}: {{ cnt }}</span>
+            {% endfor %}
+          {% else %}
+            <span class="muted">No package ecosystems cataloged</span>
+          {% endif %}
+        </div>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Top Licenses</span>
+        <div class="sev-breakdown">
+          {% if sbom.get('license_counts') %}
+            {% for lic, cnt in sbom.get('license_counts').items() %}
+              {% if loop.index <= 8 %}
+              <span class="badge badge-neutral">{{ lic }}: {{ cnt }}</span>
+              {% endif %}
+            {% endfor %}
+          {% else %}
+            <span class="muted">No licenses detected</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
   <section class="card">
     <h2>Scanner Execution Summary</h2>
     {% if not assessment.scanner_runs %}
@@ -378,6 +442,9 @@
       <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="deps">
         Dependencies ({{ category_counts.get('deps', 0) }})
       </button>
+      <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="iac">
+        IaC / Config ({{ category_counts.get('iac', 0) }})
+      </button>
       <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="code">
         Code &amp; Behavior ({{ category_counts.get('code', 0) }})
       </button>
@@ -451,11 +518,14 @@
                 {% if f.description and not f.title.endswith(f.description) %}<div class="muted">{{ f.description }}</div>{% endif %}
                 {% if f.evidence %}<div class="evidence">{{ f.evidence }}</div>{% endif %}
 
-                {% if meta.get('aliases') or meta.get('affected_versions') or meta.get('source_paths') or meta.get('cvss_score') is not none or meta.get('cvss_vector') or meta.get('entropy') is not none or meta.get('commit_date') or meta.get('fingerprint') or meta.get('feature') or meta.get('reference_url') or meta.get('column') is not none or meta.get('kind') or meta.get('risk_score') is not none or meta.get('file_sha256') %}
+                {% if meta.get('aliases') or meta.get('affected_versions') or meta.get('source_paths') or meta.get('cvss_score') is not none or meta.get('cvss_vector') or meta.get('entropy') is not none or meta.get('commit_date') or meta.get('fingerprint') or meta.get('feature') or meta.get('reference_url') or meta.get('column') is not none or meta.get('kind') or meta.get('risk_score') is not none or meta.get('file_sha256') or meta.get('resolution') %}
                 <details class="inline-details">
                   <summary>Technical details</summary>
                   <div class="details-body">
                     <ul class="compact-list">
+                      {% if meta.get('resolution') %}
+                      <li><strong>Resolution:</strong> {{ meta.get('resolution') }}</li>
+                      {% endif %}
                       {% if meta.get('risk_score') is not none %}
                       <li><strong>Risk Score:</strong> <code>{{ meta.get('risk_score') }}</code></li>
                       {% endif %}

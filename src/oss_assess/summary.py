@@ -6,6 +6,8 @@ import re
 from collections import Counter
 from typing import Any
 
+from oss_assess.scoring import extract_dependency_advisory_keys
+
 LOCAL_PATH_RE = re.compile(r"(?:/Users/|/private/|/var/|/tmp/|[A-Za-z]:\\)[^\s,;\"']+")
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]+")
 SEVERITY_ORDER = {"CRITICAL": 1, "HIGH": 2, "MEDIUM": 3, "LOW": 4, "INFO": 5}
@@ -85,6 +87,79 @@ def _infer_dependency_impacts(osv_findings: list[dict[str, Any]]) -> str:
     )
 
 
+def _deduplicate_dependency_dicts(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate osv-scanner & grype finding dicts by package + overlapping advisory IDs."""
+    if len(findings) <= 1:
+        return findings
+
+    by_pkg: dict[str, list[tuple[int, set[str]]]] = {}
+    unmerged: list[int] = []
+    for idx, item in enumerate(findings):
+        pkg, adv_ids = extract_dependency_advisory_keys(
+            str(item.get("finding_id") or ""),
+            str(item.get("title") or ""),
+            item.get("metadata") if isinstance(item.get("metadata"), dict) else None,
+        )
+        if pkg and adv_ids:
+            by_pkg.setdefault(pkg, []).append((idx, adv_ids))
+        else:
+            unmerged.append(idx)
+
+    selected: list[int] = list(unmerged)
+    for items in by_pkg.values():
+        clusters: list[tuple[set[str], list[int]]] = []
+        for idx, adv_ids in items:
+            matched = [pos for pos, (c_ids, _) in enumerate(clusters) if c_ids & adv_ids]
+            if not matched:
+                clusters.append((set(adv_ids), [idx]))
+            else:
+                merged_ids = set(adv_ids)
+                merged_idxs = [idx]
+                for pos in reversed(matched):
+                    old_ids, old_idxs = clusters.pop(pos)
+                    merged_ids.update(old_ids)
+                    merged_idxs.extend(old_idxs)
+                clusters.append((merged_ids, merged_idxs))
+        for _, cluster_idxs in clusters:
+            best = min(
+                cluster_idxs,
+                key=lambda i: (
+                    SEVERITY_ORDER.get(str(findings[i].get("severity") or "INFO").upper(), 99),
+                    0 if (findings[i].get("metadata") or {}).get("fixed_version") else 1,
+                ),
+            )
+            selected.append(best)
+
+    selected.sort()
+    return [findings[i] for i in selected]
+
+
+def _infer_iac_impacts(trivy_findings: list[dict[str, Any]]) -> str:
+    corpus = " ".join(
+        f"{f.get('title', '')} {f.get('description', '')} {f.get('file_path', '')}"
+        for f in trivy_findings
+    ).lower()
+    impacts: list[str] = []
+    if any(k in corpus for k in ("root", "privileged", "user", "cap_", "capability")):
+        impacts.append("container breakout or host privilege escalation via root/privileged setups")
+    if any(k in corpus for k in ("secret", "password", "token", "key", "env")):
+        impacts.append("exposure of embedded secrets or sensitive configuration values")
+    if any(k in corpus for k in ("port", "0.0.0.0", "ingress", "public", "network")):
+        impacts.append("unintended network exposure of internal services or ports")
+    if any(k in corpus for k in ("terraform", ".tf", "iam", "s3", "bucket", "rbac", "kubernetes")):
+        impacts.append("overly permissive cloud IAM, storage, or Kubernetes cluster access")
+    if impacts:
+        return (
+            "If deployed as configured, these misconfigurations could lead to "
+            + "; ".join(impacts[:3])
+            + "."
+        )
+    return (
+        "Misconfigured container or infrastructure definitions weaken runtime isolation and "
+        "increase the blast radius if an application component is compromised."
+    )
+
+
 def _infer_sast_impacts(sast_findings: list[dict[str, Any]]) -> str:
     categories = {
         str((f.get("metadata") or {}).get("sast_category") or f.get("category") or "").lower()
@@ -125,13 +200,20 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
     coverage_complete = bool(assessment.get("coverage_complete"))
     risk_level = str(assessment.get("risk_level") or "INCOMPLETE").upper()
 
-    osv_findings = [f for f in findings if f.get("scanner") == "osv-scanner"]
+    raw_dep_findings = [f for f in findings if f.get("scanner") in {"osv-scanner", "grype"}]
+    dep_findings = _deduplicate_dependency_dicts(raw_dep_findings)
     secret_findings = [f for f in findings if f.get("scanner") == "gitleaks"]
     ci_findings = [f for f in findings if f.get("scanner") in {"zizmor", "actionlint"}]
+    iac_findings = [f for f in findings if f.get("scanner") == "trivy"]
     sast_findings = [f for f in findings if f.get("scanner") == "opengrep"]
     behavior_findings = [f for f in findings if f.get("scanner") == "malcontent"]
     scorecard_findings = [f for f in findings if f.get("scanner") == "scorecard"]
     scorecard_run = next((r for r in runs if r.get("scanner_name") == "scorecard"), None)
+    syft_run = next((r for r in runs if r.get("scanner_name") == "syft"), None)
+    profile = assessment.get("repo_profile") or {}
+    sbom_summary = profile.get("sbom_summary") or (
+        (syft_run.get("details") or {}) if syft_run else {}
+    )
 
     placeholder_secrets = [
         f for f in secret_findings if (f.get("metadata") or {}).get("possible_placeholder") is True
@@ -149,15 +231,20 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
         and (f.get("metadata") or {}).get("low_signal_hint") is not True
     ]
 
-    osv_with_fix = sum(1 for f in osv_findings if (f.get("metadata") or {}).get("fixed_version"))
-    osv_pkg_counter: Counter[str] = Counter()
-    for f in osv_findings:
+    dep_with_fix = sum(1 for f in dep_findings if (f.get("metadata") or {}).get("fixed_version"))
+    dep_pkg_counter: Counter[str] = Counter()
+    for f in dep_findings:
         meta = f.get("metadata") or {}
         pkg_name = str(meta.get("package_name") or "").strip() or "unnamed package"
-        osv_pkg_counter[pkg_name] += 1
-    top_osv_pkgs = osv_pkg_counter.most_common(3)
+        dep_pkg_counter[pkg_name] += 1
+    top_dep_pkgs = dep_pkg_counter.most_common(3)
 
     ci_with_fix = sum(1 for f in ci_findings if (f.get("metadata") or {}).get("has_fix"))
+    iac_with_fix = sum(
+        1
+        for f in iac_findings
+        if (f.get("metadata") or {}).get("has_fix") or (f.get("metadata") or {}).get("resolution")
+    )
 
     incomplete_runs = [
         f"{_clean_text(r.get('scanner_name') or 'scanner', 40)} "
@@ -224,26 +311,65 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
 
     key_findings: list[dict[str, str]] = []
 
-    if osv_findings:
-        pkg_text = _format_counted_list(top_osv_pkgs)
-        fix_ratio = f"{osv_with_fix} of {len(osv_findings)} have a known fixed version"
+    sbom_note = ""
+    if isinstance(sbom_summary, dict) and sbom_summary.get("component_count") is not None:
+        comp_cnt = int(sbom_summary.get("component_count") or 0)
+        lic_counts = sbom_summary.get("license_counts") or {}
+        top_lics = [
+            f"{lic} ({cnt})"
+            for lic, cnt in list(lic_counts.items())[:3]
+            if lic and cnt
+        ]
+        lic_suffix = f"; top licenses: {', '.join(top_lics)}" if top_lics else ""
+        sbom_note = f" CycloneDX SBOM cataloged {comp_cnt} component(s){lic_suffix}."
+
+    if dep_findings:
+        pkg_text = _format_counted_list(top_dep_pkgs)
+        fix_ratio = f"{dep_with_fix} of {len(dep_findings)} have a known fixed version"
+        dedup_suffix = (
+            f" (deduplicated from {len(raw_dep_findings)} raw OSV/Grype matches)"
+            if len(raw_dep_findings) > len(dep_findings)
+            else ""
+        )
         key_findings.append(
             {
                 "domain": "Third-Party Dependencies",
-                "severity_badge": _highest_severity(osv_findings),
+                "severity_badge": _highest_severity(dep_findings),
                 "what_found": (
-                    f"{len(osv_findings)} known dependency advisory(ies) across lockfiles "
-                    f"(top packages: {pkg_text}; {fix_ratio}). Known package CVEs are not "
-                    "automatic proof of intentional malware."
+                    f"{len(dep_findings)} unique dependency advisory(ies){dedup_suffix} "
+                    f"(top packages: {pkg_text}; {fix_ratio}).{sbom_note} Known package CVEs are "
+                    "not automatic proof of intentional malware."
                 ),
                 "significance": (
-                    f"Severity breakdown: {_severity_distribution(osv_findings)}. "
-                    f"{osv_with_fix} finding(s) can be mitigated directly via version upgrades."
+                    f"Severity breakdown: {_severity_distribution(dep_findings)}. "
+                    f"{dep_with_fix} finding(s) can be mitigated directly via version upgrades."
                 ),
-                "potential_impact": _infer_dependency_impacts(osv_findings),
+                "potential_impact": _infer_dependency_impacts(dep_findings),
                 "why_it_matters": (
                     "Vulnerable transitive or direct dependencies expand the attack surface as "
                     "soon as the project is built or exposed to untrusted input."
+                ),
+            }
+        )
+    elif sbom_note:
+        key_findings.append(
+            {
+                "domain": "Third-Party Dependencies",
+                "severity_badge": "PASS",
+                "what_found": (
+                    f"No dependency vulnerabilities were reported.{sbom_note}"
+                ),
+                "significance": (
+                    "An offline CycloneDX SBOM inventory is available for downstream license and "
+                    "supply-chain auditing."
+                ),
+                "potential_impact": (
+                    "Maintained SBOM visibility helps respond rapidly when newly disclosed CVEs "
+                    "affect third-party packages."
+                ),
+                "why_it_matters": (
+                    "Tracking exact component versions and licenses before adoption reduces "
+                    "legal and supply-chain surprises."
                 ),
             }
         )
@@ -319,6 +445,38 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
                 "why_it_matters": (
                     "Supply-chain backdoors, obfuscated loaders, and environment exfiltrators "
                     "frequently hide in install scripts or helper modules and trigger on first run."
+                ),
+            }
+        )
+
+    if iac_findings:
+        iac_rule_counter: Counter[str] = Counter(
+            str((f.get("metadata") or {}).get("rule_id") or f.get("title") or "misconfig")
+            for f in iac_findings
+        )
+        top_iac_rules = _format_counted_list(iac_rule_counter.most_common(3))
+        iac_files_set = sorted(
+            {str(f.get("file_path") or "") for f in iac_findings if f.get("file_path")}
+        )
+        files_preview = ", ".join(iac_files_set[:3]) if iac_files_set else "IaC manifests"
+        key_findings.append(
+            {
+                "domain": "IaC & Container Configuration",
+                "severity_badge": _highest_severity(iac_findings),
+                "what_found": (
+                    f"{len(iac_findings)} infrastructure/container misconfiguration(s) detected "
+                    f"by Trivy across {files_preview} (top rules: {top_iac_rules}; "
+                    f"{iac_with_fix} with remediation guidance)."
+                ),
+                "significance": (
+                    f"Severity breakdown: {_severity_distribution(iac_findings)}. "
+                    "Configuration flaws affect deployment security posture independently of "
+                    "application-level bugs."
+                ),
+                "potential_impact": _infer_iac_impacts(iac_findings),
+                "why_it_matters": (
+                    "Hardening Dockerfiles, Compose stacks, Terraform modules, and Kubernetes "
+                    "manifests before deployment prevents privilege escalation and over-exposure."
                 ),
             }
         )
@@ -486,15 +644,20 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
             "Inspect the flagged source-code patterns and high-risk behavioral signals before "
             "building or executing this repository."
         )
-    if osv_findings and osv_with_fix > 0:
-        top_names = ", ".join(_clean_text(name, 40) for name, _ in top_osv_pkgs[:3])
+    if dep_findings and dep_with_fix > 0:
+        top_names = ", ".join(_clean_text(name, 40) for name, _ in top_dep_pkgs[:3])
         recommended_actions.append(
             f"Upgrade third-party dependencies with available fixes, prioritizing {top_names}."
         )
-    elif osv_findings:
+    elif dep_findings:
         recommended_actions.append(
             "Assess whether affected third-party packages are reachable in your runtime context "
             "and monitor upstream security patches."
+        )
+    if iac_findings and len(recommended_actions) < 3:
+        recommended_actions.append(
+            "Remediate flagged Trivy IaC/container misconfigurations (such as non-root users, "
+            "least-privilege IAM, and restricted network exposure) before deploying."
         )
     if ci_findings and len(recommended_actions) < 3:
         recommended_actions.append(

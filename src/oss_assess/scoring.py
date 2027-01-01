@@ -64,6 +64,7 @@ DOMAIN_CONFIGS: dict[str, DomainConfig] = {
     "dependencies": DomainConfig("dependencies", "Third-Party Dependencies", 0.95, 0.15),
     "source_code": DomainConfig("source_code", "Source Code Security (SAST)", 0.95, 0.15),
     "secrets": DomainConfig("secrets", "Exposed Secrets & Credentials", 0.90, 0.15),
+    "iac_misconfig": DomainConfig("iac_misconfig", "IaC & Container Configuration", 0.80, 0.15),
     "ci_cd": DomainConfig("ci_cd", "CI/CD Workflow Security", 0.70, 0.15),
     "behavior": DomainConfig("behavior", "Behavioral & Capability Signals", 0.85, 0.12),
     "posture": DomainConfig("posture", "Project Maintenance Posture", 0.45, 0.10),
@@ -71,6 +72,9 @@ DOMAIN_CONFIGS: dict[str, DomainConfig] = {
 
 SCANNER_TO_DOMAIN: dict[str, str] = {
     "osv-scanner": "dependencies",
+    "syft": "dependencies",
+    "grype": "dependencies",
+    "trivy": "iac_misconfig",
     "opengrep": "source_code",
     "gitleaks": "secrets",
     "zizmor": "ci_cd",
@@ -154,8 +158,20 @@ def _compute_finding_likelihood(finding: NormalizedFinding) -> float:
     meta = finding.metadata or {}
     scanner = finding.scanner
 
-    if scanner == "osv-scanner":
+    if scanner in {"osv-scanner", "grype"}:
         return 0.80
+
+    if scanner == "syft":
+        return 0.0
+
+    if scanner == "trivy":
+        if finding.severity in {Severity.CRITICAL, Severity.HIGH}:
+            return 0.75
+        if finding.severity == Severity.MEDIUM:
+            return 0.55
+        if finding.severity == Severity.LOW:
+            return 0.30
+        return 0.0
 
     if scanner == "opengrep":
         conf = str(meta.get("confidence") or "").strip().upper()
@@ -204,6 +220,91 @@ def _domain_for_finding(finding: NormalizedFinding) -> DomainConfig:
     return DOMAIN_CONFIGS[domain_id]
 
 
+def extract_dependency_advisory_keys(
+    finding_id: str,
+    title: str,
+    metadata: dict[str, object] | None,
+) -> tuple[str, set[str]]:
+    """Extract normalized (package_name, advisory_id_set) for cross-scanner CVE deduplication."""
+    meta = metadata or {}
+    pkg_name = str(meta.get("package_name") or "").strip().lower()
+    if not pkg_name and ":" in finding_id:
+        parts = finding_id.split(":", 2)
+        if len(parts) == 3:
+            pkg_name = parts[2].strip().lower()
+
+    advisory_ids: set[str] = set()
+    raw_vuln_id = str(meta.get("vuln_id") or "").strip().upper()
+    if raw_vuln_id:
+        advisory_ids.add(raw_vuln_id)
+    if ":" in finding_id:
+        parts = finding_id.split(":", 2)
+        if len(parts) >= 2 and parts[1].strip():
+            advisory_ids.add(parts[1].strip().upper())
+    if not advisory_ids and title:
+        first_tok = title.split()[0].strip().upper()
+        if first_tok:
+            advisory_ids.add(first_tok)
+
+    for list_key in ("aliases", "group_ids"):
+        raw_vals = meta.get(list_key)
+        if isinstance(raw_vals, list):
+            for val in raw_vals:
+                cleaned = str(val or "").strip().upper()
+                if cleaned:
+                    advisory_ids.add(cleaned)
+
+    return pkg_name, advisory_ids
+
+
+def _deduplicate_dependency_entries(
+    entries: list[tuple[NormalizedFinding, float, float, float, str]],
+) -> list[tuple[NormalizedFinding, float, float, float, str]]:
+    """Deduplicate overlapping osv-scanner & grype findings on the same package + advisory IDs."""
+    if len(entries) <= 1:
+        return entries
+
+    # Group by normalized package name; entries without a package name stay unmerged
+    by_pkg: dict[str, list[tuple[int, set[str]]]] = {}
+    unmerged: list[int] = []
+    for idx, (finding, *_rest) in enumerate(entries):
+        pkg, adv_ids = extract_dependency_advisory_keys(
+            finding.finding_id, finding.title, finding.metadata
+        )
+        if pkg and adv_ids:
+            by_pkg.setdefault(pkg, []).append((idx, adv_ids))
+        else:
+            unmerged.append(idx)
+
+    selected_indices: list[int] = list(unmerged)
+    for items in by_pkg.values():
+        clusters: list[tuple[set[str], list[int]]] = []
+        for idx, adv_ids in items:
+            matching_cluster_pos = [
+                c_pos for c_pos, (c_ids, _) in enumerate(clusters) if c_ids & adv_ids
+            ]
+            if not matching_cluster_pos:
+                clusters.append((set(adv_ids), [idx]))
+            else:
+                merged_ids = set(adv_ids)
+                merged_indices = [idx]
+                for c_pos in reversed(matching_cluster_pos):
+                    old_ids, old_indices = clusters.pop(c_pos)
+                    merged_ids.update(old_ids)
+                    merged_indices.extend(old_indices)
+                clusters.append((merged_ids, merged_indices))
+
+        for _, cluster_indices in clusters:
+            best_idx = max(
+                cluster_indices,
+                key=lambda i: (entries[i][1], entries[i][2], SEVERITY_RANK[entries[i][0].severity]),
+            )
+            selected_indices.append(best_idx)
+
+    selected_indices.sort()
+    return [entries[i] for i in selected_indices]
+
+
 def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
     """Compute Multi-Domain Probabilistic Risk Score with honest coverage and evidence gates."""
     severity_counts = {sev.value: 0 for sev in Severity}
@@ -245,8 +346,16 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
     domain_risks: list[float] = []
     score_breakdown: list[dict[str, object]] = []
 
-    for domain_id, entries in domain_entries.items():
+    for domain_id, raw_entries in domain_entries.items():
         cfg = DOMAIN_CONFIGS[domain_id]
+        raw_count = len(raw_entries)
+        entries = (
+            _deduplicate_dependency_entries(raw_entries)
+            if domain_id == "dependencies"
+            else raw_entries
+        )
+        dedup_count = len(entries)
+
         # Behavioral domain ceiling is capped at 0.18 when only MEDIUM signals are present
         if domain_id == "behavior":
             has_high_or_crit = any(
@@ -284,27 +393,35 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         peak_pct = round(peak_risk * 100.0, 1)
         domain_pct = round(domain_risk * 100.0, 1)
         ceiling_pct = round(ceiling * 100.0)
+        if raw_count > dedup_count:
+            count_note = (
+                f"{dedup_count} unique advisories after cross-scanner deduplication "
+                f"({raw_count} raw)"
+            )
+        else:
+            count_note = f"{dedup_count} finding(s)"
         explanation = (
-            f"{len(entries)} finding(s), top severity {top_finding.severity.value}, "
+            f"{count_note}, top severity {top_finding.severity.value}, "
             f"peak single-finding risk {peak_pct:.1f}%, Noisy-OR domain risk {domain_pct:.1f}% "
             f"(domain ceiling {ceiling_pct}%)."
         )
 
-        score_breakdown.append(
-            {
-                "domain": domain_id,
-                "label": cfg.label,
-                "severity": cfg.label,
-                "count": len(entries),
-                "top_severity": top_finding.severity.value,
-                "peak_risk_pct": peak_pct,
-                "domain_risk_pct": domain_pct,
-                "ceiling_pct": ceiling_pct,
-                "cvss_source": cvss_source,
-                "confidence_range": conf_range,
-                "explanation": explanation,
-            }
-        )
+        row_data: dict[str, object] = {
+            "domain": domain_id,
+            "label": cfg.label,
+            "severity": cfg.label,
+            "count": dedup_count,
+            "raw_count": raw_count,
+            "deduplicated_count": dedup_count,
+            "top_severity": top_finding.severity.value,
+            "peak_risk_pct": peak_pct,
+            "domain_risk_pct": domain_pct,
+            "ceiling_pct": ceiling_pct,
+            "cvss_source": cvss_source,
+            "confidence_range": conf_range,
+            "explanation": explanation,
+        }
+        score_breakdown.append(row_data)
 
     score_breakdown.sort(
         key=lambda row: (-float(row["domain_risk_pct"]), str(row["label"]))

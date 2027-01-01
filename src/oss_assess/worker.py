@@ -114,9 +114,23 @@ def execute_assessment_pipeline(
                 status=JobStatus.RUNNING,
                 stage=f"Offline scan phase: running {adapter.name}",
             )
-            results.append(
-                _run_single_scanner(adapter, cloned_path, repo, profile, active_runner, settings)
+            run_result = _run_single_scanner(
+                adapter, cloned_path, repo, profile, active_runner, settings
             )
+            if (
+                adapter.name == "syft"
+                and run_result.status in {ScannerStatus.PASS, ScannerStatus.FINDINGS}
+                and run_result.details
+            ):
+                profile.sbom_summary = {
+                    "bom_format": run_result.details.get("bom_format", "CycloneDX"),
+                    "spec_version": run_result.details.get("spec_version", ""),
+                    "component_count": int(run_result.details.get("component_count", 0)),
+                    "ecosystem_counts": dict(run_result.details.get("ecosystem_counts") or {}),
+                    "license_counts": dict(run_result.details.get("license_counts") or {}),
+                    "sbom_available": bool(run_result.details.get("sbom_available", False)),
+                }
+            results.append(run_result)
 
         store.update_status(
             assessment_id,
