@@ -889,3 +889,68 @@ code {
   background: var(--err-bg);
   color: var(--err-fg);
 }
+
+.compare-policy-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+}
+
+.compare-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.compare-meta-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #f8fafc;
+}
+
+.compare-meta-card h2 {
+  font-size: 1.05rem;
+  margin: 6px 0 4px;
+}
+
+.compare-meta-card p {
+  margin: 4px 0 0;
+}
+
+.compare-meta-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.compare-meta-head a {
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.badge-drift-worsened {
+  background: var(--err-bg);
+  color: var(--err-fg);
+}
+
+.badge-drift-improved {
+  background: var(--pass-bg);
+  color: var(--pass-fg);
+}
+
+.badge-drift-unchanged,
+.badge-absent {
+  background: #edf1f6;
+  color: #3a4659;
+}
+
+.row-coverage-mismatch {
+  background: #fffdf5;
+}

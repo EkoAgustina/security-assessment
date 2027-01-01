@@ -607,7 +607,7 @@ def test_detail_top_packages_and_antiflood_controls(client: TestClient) -> None:
     assert "Top Affected Packages" in resp.text
     assert "CRITICAL + HIGH" in resp.text
     assert "Group by package" in resp.text
-    assert "Show 50 more" in resp.text
+    assert "Show 20 more" in resp.text
     assert "5.4.21, 7.0.6" in resp.text
 
 
@@ -867,3 +867,172 @@ def test_policy_gate_ui_api_and_sarif_html_exports(client: TestClient) -> None:
         assert phrase not in html_resp.text
     assert client.get(f"/assessments/{'0' * 32}/export/html").status_code == 404
     assert client.get("/assessments/not-valid-id/export/html").status_code == 400
+
+
+def test_compare_routes_validation_exports_xss_and_dashboard_button(
+    client: TestClient, test_settings
+) -> None:
+    store: AssessmentStore = client.app.state.store
+
+    def _make_repo(name: str) -> ParsedRepo:
+        return ParsedRepo(
+            owner="octocat",
+            repo=name,
+            clone_url=f"https://github.com/octocat/{name}.git",
+            display_url=f"https://github.com/octocat/{name}",
+        )
+
+    base_id = store.create_assessment(_make_repo("drift-app"))
+    target_id = store.create_assessment(_make_repo("drift-app"))
+    active_id = store.create_assessment(_make_repo("drift-active"))
+    store.update_status(active_id, status=JobStatus.RUNNING, stage="Running")
+
+    xss = "<script>alert(1)</script>"
+    base_runs = [
+        ScannerRunResult(
+            scanner_name="gitleaks",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.PASS,
+            binary_version="8.30.1",
+        )
+    ]
+    target_runs = [
+        ScannerRunResult(
+            scanner_name="gitleaks",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            binary_version="8.30.1",
+            findings=[
+                NormalizedFinding(
+                    finding_id="gl-xss-drift",
+                    scanner="gitleaks",
+                    severity=Severity.HIGH,
+                    category="secret-leak",
+                    title=f"Secret {xss}",
+                    file_path="src/app.py",
+                    line_number=9,
+                    evidence=f"evidence {xss}",
+                )
+            ],
+        )
+    ]
+    store.save_results(
+        base_id,
+        repo_profile=RepoProfile(commit_sha="1111aaaa"),
+        scanner_runs=base_runs,
+        risk_summary=calculate_risk_summary(base_runs),
+    )
+    store.save_results(
+        target_id,
+        repo_profile=RepoProfile(commit_sha="2222bbbb"),
+        scanner_runs=target_runs,
+        risk_summary=calculate_risk_summary(target_runs),
+    )
+
+    # Write CycloneDX SBOMs so SBOM drift renders on /compare
+    (test_settings.sboms_dir / f"{base_id}.cdx.json").write_text(
+        json.dumps(
+            {
+                "bomFormat": "CycloneDX",
+                "components": [
+                    {
+                        "type": "library",
+                        "name": "pkg-a",
+                        "version": "1.0.0",
+                        "purl": "pkg:npm/pkg-a@1.0.0",
+                        "licenses": [{"license": {"id": "MIT"}}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (test_settings.sboms_dir / f"{target_id}.cdx.json").write_text(
+        json.dumps(
+            {
+                "bomFormat": "CycloneDX",
+                "components": [
+                    {
+                        "type": "library",
+                        "name": "pkg-a",
+                        "version": "2.0.0",
+                        "purl": "pkg:npm/pkg-a@2.0.0",
+                        "licenses": [{"license": {"id": "MIT"}}],
+                    },
+                    {
+                        "type": "library",
+                        "name": "pkg-gpl",
+                        "version": "0.1.0",
+                        "purl": "pkg:npm/pkg-gpl@0.1.0",
+                        "licenses": [{"license": {"id": "GPL-3.0-only"}}],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Dashboard includes Compare Selected button and checkbox data attributes
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'id="btn-compare-selected"' in home.text
+    assert 'data-status="DONE"' in home.text
+    assert "data-created-at=" in home.text
+
+    # Validation errors: invalid ID (400), base == target (400), invalid policy (400),
+    # missing ID (404), active QUEUED/RUNNING job (409)
+    assert client.get(f"/compare?base=bad&target={target_id}").status_code == 400
+    assert client.get(f"/compare?base={base_id}&target={base_id}").status_code == 400
+    assert (
+        client.get(f"/compare?base={base_id}&target={target_id}&policy=unknown").status_code == 400
+    )
+    assert client.get(f"/compare?base={'0' * 32}&target={target_id}").status_code == 404
+    assert client.get(f"/compare?base={base_id}&target={active_id}").status_code == 409
+    assert client.get(f"/api/compare?base={base_id}&target={active_id}").status_code == 409
+
+    # Interactive HTML compare page (XSS escaped, 100% English, SBOM drift shown)
+    page = client.get(f"/compare?base={base_id}&target={target_id}&policy=strict")
+    assert page.status_code == 200
+    assert "Assessment Comparison &amp; Drift" in page.text
+    assert "Swap Base / Target" in page.text
+    assert "Strict / Production" in page.text
+    assert "GPL-3.0-only" in page.text
+    assert "pkg-a" in page.text
+    assert xss not in page.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in page.text
+
+    # Comparison JSON API
+    api_resp = client.get(f"/api/compare?base={base_id}&target={target_id}&policy=standard")
+    assert api_resp.status_code == 200
+    api_data = api_resp.json()
+    assert api_data["findings_drift"]["introduced_count"] == 1
+    assert api_data["policy_drift"]["verdict_transition"] == "PASS -> FAIL"
+    assert api_data["sbom_drift"]["available"] is True
+    assert api_data["sbom_drift"]["license_changes"]["newly_introduced_copyleft"] == [
+        "GPL-3.0-only"
+    ]
+
+    # Comparison JSON export
+    exp_json = client.get(f"/compare/export/json?base={base_id}&target={target_id}")
+    assert exp_json.status_code == 200
+    assert exp_json.headers["X-Content-Type-Options"] == "nosniff"
+    assert f"assessment-diff-{base_id[:8]}-vs-{target_id[:8]}.json" in exp_json.headers[
+        "content-disposition"
+    ]
+    assert json.loads(exp_json.text)["findings_drift"]["introduced_count"] == 1
+
+    # Comparison Markdown export
+    exp_md = client.get(
+        f"/compare/export/markdown?base={base_id}&target={target_id}&policy=advisory"
+    )
+    assert exp_md.status_code == 200
+    assert exp_md.headers["X-Content-Type-Options"] == "nosniff"
+    assert f"assessment-diff-{base_id[:8]}-vs-{target_id[:8]}.md" in exp_md.headers[
+        "content-disposition"
+    ]
+    assert "# Assessment Comparison & Drift Report: octocat/drift-app" in exp_md.text
+    assert "PASS -> WARN" in exp_md.text
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in exp_md.text

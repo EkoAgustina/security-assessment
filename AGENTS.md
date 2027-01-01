@@ -54,9 +54,9 @@ Build incrementally. **Only implement the phase/items explicitly requested in th
   12. Syft & Grype (SBOM generation in SPDX/CycloneDX and SBOM-based CVE matching)
   13. Trivy (IaC/Dockerfile misconfiguration via `trivy fs --scanners misconfig`; container image scanning optional)
   14. Cosign & GitHub Artifact Attestations (`gh attestation verify`)
-- **Phase 3 — Policy Governance, Enterprise Exports & Drift Analysis:**
+- **Phase 3 — Policy Governance, Enterprise Exports & Drift Analysis (Completed):**
   15. **Batch 1 (Completed):** Deterministic Policy Gate (`standard`, `strict`, `advisory` compliance profiles), OASIS SARIF 2.1.0 export, and self-contained printable HTML Executive Report
-  16. **Batch 2 (Remaining):** Assessment Comparison & Historical Drift Analysis across runs
+  16. **Batch 2 (Completed):** Assessment Comparison & Historical Drift Analysis across runs (risk/policy/scanner coverage/finding/SBOM drift + JSON/Markdown diff exports)
 - **Phase 4 — Optional Local AI Triage & Runtime Sandbox (Future):**
   17. AI-Assisted Triage via local native Ollama (`http://localhost:11434`)—send only filtered findings + targeted snippets, never the full repository
   18. Optional Runtime Monitoring (eBPF tools such as Falco/Tetragon via lightweight Linux VM like Lima—never mandatory Docker)

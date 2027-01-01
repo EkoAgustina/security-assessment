@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from oss_assess.compare import compare_assessments
 from oss_assess.config import DEFAULT_BIND_HOST, DEFAULT_BIND_PORT, AppSettings
 from oss_assess.db import AssessmentStore
 from oss_assess.policy import (
@@ -22,6 +23,8 @@ from oss_assess.policy import (
     normalize_policy_profile,
 )
 from oss_assess.report import (
+    render_comparison_json,
+    render_comparison_markdown,
     render_html_report,
     render_json_report,
     render_markdown_report,
@@ -373,6 +376,105 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             return normalize_policy_profile(raw_policy, default=active_settings.default_policy)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _load_comparison(
+        base: str,
+        target: str,
+        policy: str | None,
+    ) -> tuple[str, str, dict[str, Any]]:
+        safe_base = _validate_assessment_id(base)
+        safe_target = _validate_assessment_id(target)
+        if safe_base == safe_target:
+            raise HTTPException(
+                status_code=400,
+                detail="Base and target assessments must be different.",
+            )
+        active_policy = _resolve_policy_param(policy)
+        base_assessment = store.get_assessment(safe_base)
+        if base_assessment is None:
+            raise HTTPException(status_code=404, detail="Base assessment not found.")
+        target_assessment = store.get_assessment(safe_target)
+        if target_assessment is None:
+            raise HTTPException(status_code=404, detail="Target assessment not found.")
+        if base_assessment.get("status") in {"QUEUED", "RUNNING"} or target_assessment.get(
+            "status"
+        ) in {"QUEUED", "RUNNING"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot compare assessments while either job is still queued or running.",
+            )
+        comparison = compare_assessments(
+            base_assessment,
+            target_assessment,
+            policy_profile=active_policy,
+            sboms_dir=active_settings.sboms_dir,
+        )
+        return safe_base, safe_target, comparison
+
+    @app.get("/compare")
+    def view_comparison(
+        request: Request,
+        base: str = "",
+        target: str = "",
+        policy: str | None = None,
+    ) -> Response:
+        _safe_base, _safe_target, comparison = _load_comparison(base, target, policy)
+        csrf_token, is_new = _get_or_issue_csrf_token(request)
+        policy_profiles = [(p, PROFILE_LABELS[p]) for p in POLICY_PROFILES]
+        response = templates.TemplateResponse(
+            request=request,
+            name="compare.html",
+            context={
+                "csrf_token": csrf_token,
+                "comparison": comparison,
+                "base": comparison["base"],
+                "target": comparison["target"],
+                "policy_profile": comparison["policy_profile"],
+                "policy_profiles": policy_profiles,
+            },
+        )
+        if is_new:
+            _set_csrf_cookie(response, csrf_token)
+        return response
+
+    @app.get("/api/compare")
+    def api_compare(
+        base: str = "",
+        target: str = "",
+        policy: str | None = None,
+    ) -> JSONResponse:
+        _safe_base, _safe_target, comparison = _load_comparison(base, target, policy)
+        return JSONResponse(content=comparison)
+
+    @app.get("/compare/export/json")
+    def export_comparison_json(
+        base: str = "",
+        target: str = "",
+        policy: str | None = None,
+    ) -> Response:
+        safe_base, safe_target, comparison = _load_comparison(base, target, policy)
+        body = render_comparison_json(comparison)
+        filename = f"assessment-diff-{safe_base[:8]}-vs-{safe_target[:8]}.json"
+        return Response(
+            content=body,
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/compare/export/markdown")
+    def export_comparison_markdown(
+        base: str = "",
+        target: str = "",
+        policy: str | None = None,
+    ) -> Response:
+        safe_base, safe_target, comparison = _load_comparison(base, target, policy)
+        body = render_comparison_markdown(comparison)
+        filename = f"assessment-diff-{safe_base[:8]}-vs-{safe_target[:8]}.md"
+        return Response(
+            content=body,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.get("/assessments/{assessment_id}")
     def view_assessment(

@@ -555,3 +555,237 @@ def render_html_report(
         executive_summary=executive_summary,
         policy=policy_data,
     )
+
+
+def render_comparison_json(comparison: dict[str, Any]) -> str:
+    """Serialize an assessment comparison report to indented JSON."""
+    return json.dumps(comparison, indent=2, ensure_ascii=False)
+
+
+def _format_signed_int(value: int) -> str:
+    if value > 0:
+        return f"+{value}"
+    return str(value)
+
+
+def render_comparison_markdown(comparison: dict[str, Any]) -> str:
+    """Render a structured English Markdown drift report for Base vs. Target assessments."""
+    base = comparison["base"]
+    target = comparison["target"]
+    risk = comparison["risk_drift"]
+    policy = comparison["policy_drift"]
+    findings = comparison["findings_drift"]
+    sbom = comparison["sbom_drift"]
+
+    base_repo = f"{base['owner']}/{base['repo_name']}"
+    target_repo = f"{target['owner']}/{target['repo_name']}"
+    title_repo = base_repo if base_repo == target_repo else f"{base_repo} vs {target_repo}"
+
+    lines = [
+        f"# Assessment Comparison & Drift Report: {title_repo}",
+        "",
+        "## Assessment Metadata",
+        "",
+        "| Field | Base Assessment | Target Assessment |",
+        "| --- | --- | --- |",
+        f"| Assessment ID | `{_md_escape(base['id'])}` | `{_md_escape(target['id'])}` |",
+        f"| Repository | {_md_escape(base_repo)} | {_md_escape(target_repo)} |",
+        f"| Ref / Tag | `{_md_escape(base.get('ref') or 'default')}` | "
+        f"`{_md_escape(target.get('ref') or 'default')}` |",
+        f"| Commit SHA | `{_md_escape(base.get('commit_sha') or '-')}` | "
+        f"`{_md_escape(target.get('commit_sha') or '-')}` |",
+        f"| Created | {_md_escape(base.get('created_at') or '-')} | "
+        f"{_md_escape(target.get('created_at') or '-')} |",
+        f"| Risk Score | **{risk['base_score']}/100** (`{risk['base_level']}`) | "
+        f"**{risk['target_score']}/100** (`{risk['target_level']}`) |",
+        f"| Policy Verdict ({_md_escape(policy['profile_label'])}) | "
+        f"`{policy['base_verdict']}` | `{policy['target_verdict']}` |",
+        "",
+        "## Risk Score & Policy Gate Drift",
+        "",
+        f"- **Risk Score Delta:** **{_format_signed_int(risk['score_delta'])}** "
+        f"({risk['base_score']}/100 -> {risk['target_score']}/100, status: `{risk['direction']}`)",
+        f"- **Policy Profile:** {policy['profile_label']} (`{policy['profile']}`)",
+        f"- **Policy Gate Transition:** **`{policy['verdict_transition']}`**",
+        f"- **Findings Drift:** `+{findings['introduced_count']}` introduced, "
+        f"`-{findings['resolved_count']}` resolved, "
+        f"`={findings['persistent_count']}` persistent",
+        "",
+    ]
+
+    if risk.get("domain_deltas"):
+        lines.extend(
+            [
+                "### Domain Risk Deltas",
+                "",
+                "| Security Domain | Base Risk | Target Risk | Delta |",
+                "| --- | ---: | ---: | ---: |",
+            ]
+        )
+        for dom in risk["domain_deltas"]:
+            delta_val = float(dom["delta_pct"])
+            delta_str = f"+{delta_val:.1f}%" if delta_val > 0 else f"{delta_val:.1f}%"
+            lines.append(
+                f"| {_md_escape(dom['label'])} | {dom['base_risk_pct']:.1f}% | "
+                f"{dom['target_risk_pct']:.1f}% | `{delta_str}` |"
+            )
+        lines.append("")
+
+    if comparison.get("coverage_changed") and comparison.get("coverage_warning"):
+        lines.extend(
+            [
+                "## Coverage Warning",
+                "",
+                f"> **Warning:** {_sanitize_sarif_text(comparison['coverage_warning'])}",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            "## Scanner Execution Comparison",
+            "",
+            "| Scanner | Base Status | Target Status | Base Version | Target Version | "
+            "Base Findings | Target Findings | Delta |",
+            "| --- | --- | --- | --- | --- | ---: | ---: | ---: |",
+        ]
+    )
+    for row in comparison.get("scanner_coverage") or []:
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    _md_escape(row["scanner_name"]),
+                    f"`{_md_escape(row['base_status'])}`",
+                    f"`{_md_escape(row['target_status'])}`",
+                    _md_escape(row.get("base_version") or "-"),
+                    _md_escape(row.get("target_version") or "-"),
+                    str(row["base_findings"]),
+                    str(row["target_findings"]),
+                    f"`{_format_signed_int(int(row['findings_delta']))}`",
+                ]
+            )
+            + " |"
+        )
+    lines.append("")
+
+    lines.extend(["## Findings Drift", ""])
+    for heading, items, empty_msg in (
+        (
+            f"### Introduced Findings ({findings['introduced_count']})",
+            findings["introduced"],
+            "No newly introduced findings detected in Target.",
+        ),
+        (
+            f"### Resolved Findings ({findings['resolved_count']})",
+            findings["resolved"],
+            "No resolved findings detected between Base and Target.",
+        ),
+    ):
+        lines.extend([heading, ""])
+        if not items:
+            lines.extend([empty_msg, ""])
+            continue
+        lines.extend(
+            [
+                "| Severity | Scanner | File:Line | Title | Coverage Note |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for item in items:
+            raw_fp = _normalize_sarif_uri(str(item.get("file_path") or "")) or "-"
+            line_num = item.get("line_number")
+            loc = f"{raw_fp}:{line_num}" if raw_fp != "-" and line_num else raw_fp
+            note = "Coverage Changed" if item.get("coverage_uncertain") else "-"
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        f"`{_md_escape(item.get('severity'))}`",
+                        _md_escape(item.get("scanner")),
+                        _md_escape(loc),
+                        _md_escape(_sanitize_sarif_text(item.get("title"), max_chars=200)),
+                        _md_escape(note),
+                    ]
+                )
+                + " |"
+            )
+        lines.append("")
+
+    lines.extend(["## SBOM & License Drift", ""])
+    if not sbom.get("available"):
+        lines.extend([_sanitize_sarif_text(sbom.get("reason") or "SBOM unavailable."), ""])
+    else:
+        lic = sbom["license_changes"]
+        lines.extend(
+            [
+                f"- **Components:** Base `{sbom['base_component_count']}` -> "
+                f"Target `{sbom['target_component_count']}` "
+                f"(`+{len(sbom['added_components'])}` added, "
+                f"`~{len(sbom['updated_components'])}` updated, "
+                f"`-{len(sbom['removed_components'])}` removed)",
+                f"- **Added Licenses:** "
+                f"{', '.join(lic['added_licenses']) if lic['added_licenses'] else 'None'}",
+                f"- **Removed Licenses:** "
+                f"{', '.join(lic['removed_licenses']) if lic['removed_licenses'] else 'None'}",
+            ]
+        )
+        if lic.get("newly_introduced_copyleft"):
+            lines.append(
+                "- **Newly Introduced Strong-Copyleft Licenses:** "
+                + ", ".join(f"`{_md_escape(x)}`" for x in lic["newly_introduced_copyleft"])
+            )
+        lines.append("")
+
+        if sbom["added_components"]:
+            lines.extend(
+                [
+                    "### Added Components",
+                    "",
+                    "| Component | Type | Version | Licenses |",
+                    "| --- | --- | --- | --- |",
+                ]
+            )
+            for comp in sbom["added_components"]:
+                lic_str = ", ".join(comp.get("licenses") or []) or "-"
+                lines.append(
+                    f"| {_md_escape(comp['name'])} | {_md_escape(comp['type'])} | "
+                    f"`{_md_escape(comp['version'])}` | {_md_escape(lic_str)} |"
+                )
+            lines.append("")
+
+        if sbom["updated_components"]:
+            lines.extend(
+                [
+                    "### Updated Components",
+                    "",
+                    "| Component | Type | Base Version | Target Version |",
+                    "| --- | --- | --- | --- |",
+                ]
+            )
+            for comp in sbom["updated_components"]:
+                lines.append(
+                    f"| {_md_escape(comp['name'])} | {_md_escape(comp['type'])} | "
+                    f"`{_md_escape(comp['base_version'])}` | "
+                    f"`{_md_escape(comp['target_version'])}` |"
+                )
+            lines.append("")
+
+        if sbom["removed_components"]:
+            lines.extend(
+                [
+                    "### Removed Components",
+                    "",
+                    "| Component | Type | Previous Version | Licenses |",
+                    "| --- | --- | --- | --- |",
+                ]
+            )
+            for comp in sbom["removed_components"]:
+                lic_str = ", ".join(comp.get("licenses") or []) or "-"
+                lines.append(
+                    f"| {_md_escape(comp['name'])} | {_md_escape(comp['type'])} | "
+                    f"`{_md_escape(comp['version'])}` | {_md_escape(lic_str)} |"
+                )
+            lines.append("")
+
+    return "\n".join(lines)
