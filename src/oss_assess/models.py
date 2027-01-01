@@ -1,0 +1,126 @@
+"""Skema data normalisasi tunggal untuk Tahap 1."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+def utc_now_iso() -> str:
+    """Kembalikan timestamp UTC dalam format ISO-8601."""
+    return datetime.now(UTC).isoformat()
+
+
+class JobStatus(StrEnum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    DONE = "DONE"
+    FAILED = "FAILED"
+
+
+class ScannerStatus(StrEnum):
+    PASS = "PASS"
+    FINDINGS = "FINDINGS"
+    SKIPPED = "SKIPPED"
+    ERROR = "ERROR"
+    TIMEOUT = "TIMEOUT"
+
+
+class ExecutionPhase(StrEnum):
+    FETCH = "FETCH"
+    SCAN = "SCAN"
+
+
+class Severity(StrEnum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+    INFO = "INFO"
+
+
+class RiskLevel(StrEnum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+    NONE = "NONE"
+    INCOMPLETE = "INCOMPLETE"
+
+
+class ParsedRepo(BaseModel):
+    owner: str
+    repo: str
+    clone_url: str
+    display_url: str
+    ref: str | None = None
+
+
+class RepoProfile(BaseModel):
+    has_git_dir: bool = False
+    has_github_workflows: bool = False
+    workflow_files: list[str] = Field(default_factory=list)
+    detected_ecosystems: list[str] = Field(default_factory=list)
+    file_count: int = 0
+    commit_sha: str | None = None
+    github_metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata_status: str = "SKIPPED"
+    metadata_reason: str | None = None
+
+
+class NormalizedFinding(BaseModel):
+    finding_id: str
+    scanner: str
+    severity: Severity
+    category: str
+    title: str
+    description: str = ""
+    file_path: str = ""
+    line_number: int | None = None
+    evidence: str = ""
+    execution_status: ScannerStatus = ScannerStatus.FINDINGS
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScannerAvailability(BaseModel):
+    name: str
+    binary_name: str
+    phase: ExecutionPhase
+    ecosystem_requirement: str
+    requires_github_token: bool = False
+    available: bool = False
+    binary_path: str | None = None
+    version: str | None = None
+    ready: bool = False
+    note: str = ""
+
+
+class ScannerRunResult(BaseModel):
+    scanner_name: str
+    phase: ExecutionPhase
+    status: ScannerStatus
+    binary_path: str | None = None
+    binary_version: str | None = None
+    reason: str = ""
+    findings: list[NormalizedFinding] = Field(default_factory=list)
+    duration_ms: int = 0
+    truncated_output: bool = False
+    details: dict[str, Any] = Field(default_factory=dict)
+    started_at: str = Field(default_factory=utc_now_iso)
+    finished_at: str = Field(default_factory=utc_now_iso)
+
+
+class RiskSummary(BaseModel):
+    risk_score: int = 0
+    risk_level: RiskLevel = RiskLevel.INCOMPLETE
+    verdict_label: str = "Belum Lengkap — Perlu Pengecekan Manual"
+    is_partial_score: bool = True
+    coverage_complete: bool = False
+    total_findings: int = 0
+    severity_counts: dict[str, int] = Field(default_factory=dict)
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    score_breakdown: list[dict[str, Any]] = Field(default_factory=list)
+    summary_note: str = ""

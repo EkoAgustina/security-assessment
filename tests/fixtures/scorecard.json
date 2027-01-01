@@ -1,0 +1,23 @@
+{
+  "score": 5.4,
+  "checks": [
+    {
+      "name": "Pinned-Dependencies",
+      "score": 2,
+      "reason": "dependency not pinned by hash detected",
+      "details": ["Warn: pipCommand not pinned by hash: requirements.txt:1"]
+    },
+    {
+      "name": "Code-Review",
+      "score": 10,
+      "reason": "all changesets reviewed",
+      "details": []
+    },
+    {
+      "name": "CI-Tests",
+      "score": -1,
+      "reason": "no pull requests found",
+      "details": []
+    }
+  ]
+}

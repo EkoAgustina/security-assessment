@@ -1,0 +1,29 @@
+[
+  {
+    "ident": "unpinned-uses",
+    "desc": "unpinned action reference",
+    "determinations": {
+      "severity": "High"
+    },
+    "locations": [
+      {
+        "symbolic": {
+          "key": {
+            "Local": {
+              "given_path": ".github/workflows/ci.yml"
+            }
+          },
+          "annotation": "action is not pinned to a hash"
+        },
+        "concrete": {
+          "location": {
+            "start_point": {
+              "row": 14,
+              "col": 6
+            }
+          }
+        }
+      }
+    ]
+  }
+]

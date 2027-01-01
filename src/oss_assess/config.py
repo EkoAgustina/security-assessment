@@ -1,0 +1,85 @@
+"""Konfigurasi aplikasi lokal untuk Tahap 1."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_BIND_HOST = "127.0.0.1"
+DEFAULT_BIND_PORT = 8000
+DEFAULT_DATA_DIR = Path.home() / "Library" / "Application Support" / "oss-security-assessment"
+
+
+def _parse_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, value))
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    """Pengaturan runtime yang terisolasi di dalam data_dir."""
+
+    data_dir: Path
+    clone_timeout_seconds: int = 120
+    scanner_timeout_seconds: int = 120
+    version_timeout_seconds: int = 10
+    api_timeout_seconds: int = 15
+    max_output_bytes: int = 2 * 1024 * 1024
+    max_report_bytes: int = 32 * 1024 * 1024
+    bind_host: str = DEFAULT_BIND_HOST
+    bind_port: int = DEFAULT_BIND_PORT
+    github_token: str | None = field(default=None, repr=False)
+    start_worker: bool = True
+
+    def __post_init__(self) -> None:
+        resolved = self.data_dir.expanduser().resolve()
+        object.__setattr__(self, "data_dir", resolved)
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "assessments.db"
+
+    @property
+    def clones_dir(self) -> Path:
+        return self.data_dir / "clones"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_dir / "cache"
+
+    @property
+    def osv_db_dir(self) -> Path:
+        return self.data_dir / "osv-db"
+
+    def ensure_dirs(self) -> None:
+        """Pastikan seluruh subdirektori data aplikasi tersedia."""
+        for directory in (self.data_dir, self.clones_dir, self.cache_dir, self.osv_db_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def from_env(cls) -> AppSettings:
+        """Muat pengaturan dari environment variable."""
+        env_data_dir = os.environ.get("OSS_ASSESS_DATA_DIR", "").strip()
+        data_dir = Path(env_data_dir) if env_data_dir else DEFAULT_DATA_DIR
+        raw_token = os.environ.get("GITHUB_TOKEN", "").strip()
+        return cls(
+            data_dir=data_dir,
+            clone_timeout_seconds=_parse_int_env("OSS_ASSESS_CLONE_TIMEOUT_SECONDS", 120, 10, 600),
+            scanner_timeout_seconds=_parse_int_env(
+                "OSS_ASSESS_SCANNER_TIMEOUT_SECONDS", 120, 10, 600
+            ),
+            max_output_bytes=_parse_int_env(
+                "OSS_ASSESS_MAX_OUTPUT_BYTES", 2 * 1024 * 1024, 65536, 16 * 1024 * 1024
+            ),
+            max_report_bytes=_parse_int_env(
+                "OSS_ASSESS_MAX_REPORT_BYTES", 32 * 1024 * 1024, 65536, 128 * 1024 * 1024
+            ),
+            github_token=raw_token or None,
+        )

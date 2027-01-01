@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}OSS Security Assessment — Beranda{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h1>Asesmen Keamanan Repositori GitHub</h1>
+  <p class="muted">
+    Tempel URL repositori GitHub publik (<code>https://github.com/owner/repo</code>). Kode target tidak pernah dieksekusi.
+  </p>
+
+  {% if error_message %}
+  <div class="alert alert-error" role="alert">{{ error_message }}</div>
+  {% endif %}
+
+  <form method="post" action="/assessments" class="scan-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-row">
+      <label for="repo_url">URL Repositori GitHub</label>
+      <input
+        id="repo_url"
+        name="repo_url"
+        type="url"
+        required
+        placeholder="https://github.com/owner/repo"
+        value="{{ repo_url_value }}"
+        autocomplete="off"
+      >
+    </div>
+    <div class="form-row form-row-compact">
+      <label for="ref">Ref / Tag / Branch (opsional)</label>
+      <input
+        id="ref"
+        name="ref"
+        type="text"
+        placeholder="main atau v1.0.0"
+        value="{{ ref_value }}"
+        autocomplete="off"
+      >
+    </div>
+    <button type="submit" class="btn btn-primary">Mulai Pemindaian</button>
+  </form>
+</section>
+
+<section class="card">
+  <div class="section-header">
+    <h2>Status Ketersediaan Scanner (Tahap 1)</h2>
+    {% if github_token_configured %}
+      <span class="badge badge-pass">GITHUB_TOKEN diset (hanya Metadata API &amp; Scorecard)</span>
+    {% else %}
+      <span class="badge badge-skipped">GITHUB_TOKEN belum diset</span>
+    {% endif %}
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Scanner</th>
+          <th>Fase</th>
+          <th>Status</th>
+          <th>Versi</th>
+          <th>Syarat / Catatan</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in scanners %}
+        <tr>
+          <td><strong>{{ s.name }}</strong></td>
+          <td><code>{{ s.phase.value }}</code></td>
+          <td>
+            {% if s.ready %}
+              <span class="badge badge-pass">SIAP</span>
+            {% elif s.available %}
+              <span class="badge badge-skipped">PERLU KONFIGURASI</span>
+            {% else %}
+              <span class="badge badge-skipped">BELUM TERPASANG</span>
+            {% endif %}
+          </td>
+          <td>{{ s.version or '-' }}</td>
+          <td class="muted">{{ s.note }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Riwayat Asesmen</h2>
+  {% if not assessments %}
+    <p class="muted">Belum ada asesmen. Masukkan URL GitHub di atas untuk memulai.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Repositori</th>
+            <th>Ref</th>
+            <th>Status Job</th>
+            <th>Skor Risiko</th>
+            <th>Temuan</th>
+            <th>Dibuat</th>
+            <th>Aksi</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in assessments %}
+          <tr>
+            <td>
+              <a href="/assessments/{{ item.id }}">{{ item.owner }}/{{ item.repo_name }}</a>
+            </td>
+            <td><code>{{ item.ref or 'default' }}</code></td>
+            <td><span class="badge badge-{{ item.status|lower }}">{{ item.status }}</span></td>
+            <td>
+              <strong>{{ item.risk_score }}/100</strong>
+              <span class="badge badge-risk-{{ item.risk_level|lower }}">{{ item.risk_level }}</span>
+            </td>
+            <td>{{ item.total_findings }}</td>
+            <td class="muted">{{ item.created_at }}</td>
+            <td>
+              <form method="post" action="/assessments/{{ item.id }}/delete" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-danger-sm">Hapus</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

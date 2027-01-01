@@ -1,0 +1,9 @@
+[
+  {
+    "message": "shellcheck reported issue in this script",
+    "filepath": ".github/workflows/ci.yml",
+    "line": 22,
+    "column": 5,
+    "kind": "shellcheck"
+  }
+]

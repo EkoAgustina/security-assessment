@@ -1,0 +1,881 @@
+"""Unit test parser JSON, normalizer, risk scoring, dan perilaku fail-safe."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from oss_assess.config import AppSettings
+from oss_assess.models import (
+    ExecutionPhase,
+    ParsedRepo,
+    RepoProfile,
+    ScannerRunResult,
+    ScannerStatus,
+    Severity,
+)
+from oss_assess.scanners.actionlint import ActionlintAdapter, parse_actionlint_json
+from oss_assess.scanners.gitleaks import GitleaksAdapter, parse_gitleaks_json
+from oss_assess.scanners.osv_scanner import OsvScannerAdapter, parse_osv_json
+from oss_assess.scanners.scorecard import ScorecardAdapter, parse_scorecard_json
+from oss_assess.scanners.zizmor import ZizmorAdapter, parse_zizmor_json
+from oss_assess.scoring import calculate_risk_summary
+from oss_assess.subprocess_runner import CommandResult
+
+
+class StubRunner:
+    def __init__(self, cmd_result: CommandResult, version: str | None = "1.0.0") -> None:
+        self.cmd_result = cmd_result
+        self.version = version
+        self.calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def run(self, args, *, env, timeout, cwd=None, extra_secrets=()):
+        self.calls.append((list(args), dict(env)))
+        return self.cmd_result
+
+    def get_version(self, binary_path, *, env, timeout=10, version_args=("--version",)):
+        return self.version
+
+
+def _sample_repo() -> ParsedRepo:
+    return ParsedRepo(
+        owner="octocat",
+        repo="hello-world",
+        clone_url="https://github.com/octocat/hello-world.git",
+        display_url="https://github.com/octocat/hello-world",
+    )
+
+
+def test_parse_all_fixtures(fixtures_dir: Path) -> None:
+    sc_findings, sc_score, sc_checks = parse_scorecard_json(
+        (fixtures_dir / "scorecard.json").read_text()
+    )
+    assert sc_score == 5.4
+    assert len(sc_findings) == 2  # score 10 skipped, score 2 and -1 kept
+    assert len(sc_checks) == 3  # seluruh check termasuk score 10 & -1
+    assert sc_findings[0].severity == Severity.HIGH
+    assert sc_findings[1].severity == Severity.INFO
+
+    osv_findings = parse_osv_json((fixtures_dir / "osv_scanner.json").read_text())
+    assert len(osv_findings) == 1
+    assert osv_findings[0].severity == Severity.HIGH
+    assert osv_findings[0].file_path == "requirements.txt"
+    assert osv_findings[0].metadata["reference_url"] == (
+        "https://osv.dev/vulnerability/GHSA-j8r2-6x86-q33q"
+    )
+
+    gl_findings = parse_gitleaks_json((fixtures_dir / "gitleaks.json").read_text())
+    assert len(gl_findings) == 1
+    assert "[REDACTED]" in gl_findings[0].evidence
+
+    zm_findings = parse_zizmor_json((fixtures_dir / "zizmor.json").read_text())
+    assert len(zm_findings) == 1
+    assert zm_findings[0].line_number == 15
+
+    al_findings = parse_actionlint_json((fixtures_dir / "actionlint.json").read_text())
+    assert len(al_findings) == 1
+    assert al_findings[0].severity == Severity.MEDIUM
+    assert al_findings[0].line_number == 22
+    assert al_findings[0].metadata["kind"] == "shellcheck"
+    assert al_findings[0].metadata["column"] == 5
+    assert al_findings[0].metadata["line"] == 22
+    assert al_findings[0].metadata["message"] == "shellcheck reported issue in this script"
+
+
+def test_zizmor_primary_location_metadata_and_cli_flags(
+    monkeypatch, test_settings: AppSettings
+) -> None:
+    import json
+
+    repo_dir = test_settings.clones_dir / "zm-repo"
+    (repo_dir / ".github" / "workflows").mkdir(parents=True)
+    raw = json.dumps(
+        [
+            {
+                "ident": "template-injection",
+                "desc": "code injection via expression",
+                "url": "https://docs.zizmor.sh/audits/#template-injection",
+                "determinations": {"severity": "High", "confidence": "High"},
+                "fixes": [{"title": "use env var"}],
+                "locations": [
+                    {
+                        "symbolic": {
+                            "kind": "Related",
+                            "key": {
+                                "Local": {
+                                    "given_path": str(repo_dir / ".github/workflows/ci.yml")
+                                }
+                            },
+                            "annotation": "related step",
+                        },
+                        "concrete": {
+                            "location": {"start_point": {"row": 2}},
+                            "feature": "run: echo",
+                        },
+                    },
+                    {
+                        "symbolic": {
+                            "kind": "Primary",
+                            "key": {
+                                "Local": {
+                                    "given_path": str(repo_dir / ".github/workflows/ci.yml")
+                                }
+                            },
+                            "annotation": "injectable expression",
+                        },
+                        "concrete": {
+                            "location": {"start_point": {"row": 9}},
+                            "feature": "run: echo ${{ github.event.issue.title }}",
+                        },
+                    },
+                ],
+            }
+        ]
+    )
+    findings = parse_zizmor_json(raw, repo_dir=repo_dir)
+    assert len(findings) == 1
+    item = findings[0]
+    assert item.file_path == ".github/workflows/ci.yml"
+    assert item.line_number == 10
+    assert item.metadata["confidence"] == "High"
+    assert item.metadata["has_fix"] is True
+    assert item.metadata["reference_url"] == "https://docs.zizmor.sh/audits/#template-injection"
+    assert "github.event.issue.title" in item.metadata["feature"]
+
+    monkeypatch.setattr("oss_assess.scanners.zizmor.resolve_binary", lambda _n: "/usr/bin/zizmor")
+    err_runner = StubRunner(
+        CommandResult(
+            args=(),
+            returncode=2,
+            stdout="",
+            stderr=f"boom at {repo_dir}/secret",
+            duration_ms=12,
+        )
+    )
+    profile = RepoProfile(
+        has_github_workflows=True, workflow_files=[".github/workflows/ci.yml"]
+    )
+    res = ZizmorAdapter().run(repo_dir, _sample_repo(), profile, err_runner, test_settings)
+    assert res.status == ScannerStatus.ERROR
+    assert "exit=2" in res.reason
+    assert str(repo_dir) not in res.reason
+    assert "<repo>" in res.reason
+    called_args, _ = err_runner.calls[0]
+    for flag in (
+        "--offline",
+        "--no-exit-codes",
+        "--no-config",
+        "--no-progress",
+        "--color",
+        "never",
+        "--quiet",
+        "--format",
+        "json",
+        "--",
+    ):
+        assert flag in called_args
+
+
+def test_osv_groups_dedup_metadata_and_empty_db_hint(
+    monkeypatch, test_settings: AppSettings
+) -> None:
+    import json
+
+    repo_dir = test_settings.clones_dir / "osv-repo"
+    repo_dir.mkdir(parents=True)
+    raw = json.dumps(
+        {
+            "results": [
+                {
+                    "source": {"path": str(repo_dir / "requirements.txt"), "type": "lockfile"},
+                    "packages": [
+                        {
+                            "package": {
+                                "name": "urllib3",
+                                "version": "1.26.4",
+                                "ecosystem": "PyPI",
+                            },
+                            "vulnerabilities": [
+                                {
+                                    "id": "GHSA-aaaa-1111",
+                                    "summary": "Vuln summary",
+                                    "aliases": ["CVE-2023-0001"],
+                                    "severity": [{"type": "CVSS_V3", "score": 7.5}],
+                                    "affected": [
+                                        {
+                                            "package": {"name": "urllib3"},
+                                            "ranges": [
+                                                {
+                                                    "events": [
+                                                        {"introduced": "0"},
+                                                        {"fixed": "1.26.18"},
+                                                    ]
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "id": "PYSEC-2023-1",
+                                    "summary": "Duplicate alias",
+                                    "aliases": ["CVE-2023-0001", "GHSA-aaaa-1111"],
+                                },
+                            ],
+                            "groups": [
+                                {
+                                    "ids": ["GHSA-aaaa-1111", "PYSEC-2023-1"],
+                                    "aliases": ["CVE-2023-0001"],
+                                    "max_severity": "HIGH",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+    findings = parse_osv_json(raw, repo_dir=repo_dir)
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.file_path == "requirements.txt"
+    assert f.severity == Severity.HIGH
+    assert f.metadata["cvss_score"] == 7.5
+    assert f.metadata["fixed_version"] == "1.26.18"
+    assert "CVE-2023-0001" in f.metadata["aliases"]
+    assert f.metadata["reference_url"] == "https://osv.dev/vulnerability/GHSA-aaaa-1111"
+
+    monkeypatch.setattr(
+        "oss_assess.scanners.osv_scanner.resolve_binary", lambda _n: "/usr/bin/osv-scanner"
+    )
+    err_runner = StubRunner(
+        CommandResult(
+            args=(),
+            returncode=127,
+            stdout="",
+            stderr=f"failed reading {repo_dir}",
+            duration_ms=5,
+        )
+    )
+    res = OsvScannerAdapter().run(
+        repo_dir, _sample_repo(), RepoProfile(), err_runner, test_settings
+    )
+    assert res.status == ScannerStatus.ERROR
+    assert "exit=127" in res.reason
+    assert str(repo_dir) not in res.reason
+    assert "Database offline OSV kosong" in res.reason
+    called_args, _ = err_runner.calls[0]
+    assert called_args[1:3] == ["scan", "source"]
+    assert "--offline" in called_args
+    assert "--call-analysis" not in called_args
+    assert "--verbosity=error" in called_args
+
+
+def test_gitleaks_metadata_and_possible_placeholder_flag() -> None:
+    import json
+
+    raw = json.dumps(
+        [
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Generic key",
+                "File": "docs/README.md",
+                "StartLine": 8,
+                "Commit": "1234567890ab",
+                "Entropy": 4.5678,
+                "Date": "2026-01-15T10:00:00Z",
+                "Fingerprint": "abc:docs/README.md:generic-api-key:8",
+                "Tags": ["decoded", "docs"],
+                "Secret": "MUST_NOT_APPEAR",
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Prod key",
+                "File": "src/app.py",
+                "StartLine": 3,
+                "Secret": "MUST_NOT_APPEAR_EITHER",
+            },
+        ]
+    )
+    findings = parse_gitleaks_json(raw)
+    assert len(findings) == 2
+    assert findings[0].metadata["possible_placeholder"] is True
+    assert findings[0].metadata["entropy"] == 4.57
+    assert findings[0].metadata["commit_date"] == "2026-01-15T10:00:00Z"
+    assert findings[0].metadata["fingerprint"] == "abc:docs/README.md:generic-api-key:8"
+    assert findings[0].metadata["tags"] == ["decoded", "docs"]
+    assert "MUST_NOT_APPEAR" not in findings[0].evidence
+    assert findings[1].metadata["possible_placeholder"] is False
+
+
+def test_risk_scoring_fail_safe_never_clean_when_incomplete() -> None:
+    runs = [
+        ScannerRunResult(
+            scanner_name="gitleaks", phase=ExecutionPhase.SCAN, status=ScannerStatus.PASS
+        ),
+        ScannerRunResult(
+            scanner_name="osv-scanner",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.SKIPPED,
+            reason="binary missing",
+        ),
+        ScannerRunResult(
+            scanner_name="scorecard",
+            phase=ExecutionPhase.FETCH,
+            status=ScannerStatus.ERROR,
+            reason="api error",
+        ),
+    ]
+    summary = calculate_risk_summary(runs)
+    assert summary.risk_score == 0
+    assert summary.coverage_complete is False
+    assert summary.risk_level.value == "INCOMPLETE"
+    assert "tidak boleh dianggap CLEAN" in summary.summary_note
+
+
+def test_risk_scoring_none_only_when_complete_and_zero_findings() -> None:
+    runs = [
+        ScannerRunResult(
+            scanner_name="gitleaks", phase=ExecutionPhase.SCAN, status=ScannerStatus.PASS
+        ),
+        ScannerRunResult(
+            scanner_name="osv-scanner", phase=ExecutionPhase.SCAN, status=ScannerStatus.PASS
+        ),
+    ]
+    summary = calculate_risk_summary(runs)
+    assert summary.risk_score == 0
+    assert summary.coverage_complete is True
+    assert summary.risk_level.value == "NONE"
+
+
+def test_scorecard_skipped_when_binary_or_token_missing(
+    monkeypatch, test_settings: AppSettings
+) -> None:
+    repo = _sample_repo()
+    profile = RepoProfile()
+    adapter = ScorecardAdapter()
+    dummy_runner = StubRunner(
+        CommandResult(args=(), returncode=0, stdout="{}", stderr="", duration_ms=1)
+    )
+
+    monkeypatch.setattr("oss_assess.scanners.scorecard.resolve_binary", lambda _name: None)
+    res_no_bin = adapter.run(
+        test_settings.clones_dir / "x", repo, profile, dummy_runner, test_settings
+    )
+    assert res_no_bin.status == ScannerStatus.SKIPPED
+
+    monkeypatch.setattr(
+        "oss_assess.scanners.scorecard.resolve_binary", lambda _name: "/usr/local/bin/scorecard"
+    )
+    res_no_token = adapter.run(
+        test_settings.clones_dir / "x", repo, profile, dummy_runner, test_settings
+    )
+    assert res_no_token.status == ScannerStatus.SKIPPED
+    assert "GITHUB_TOKEN" in res_no_token.reason
+
+
+def test_adapters_handle_timeout_and_corrupt_json_as_non_clean(
+    monkeypatch,
+    test_settings: AppSettings,
+) -> None:
+    repo = _sample_repo()
+    repo_dir = test_settings.clones_dir / "sample-repo"
+    (repo_dir / ".github" / "workflows").mkdir(parents=True)
+    wf = repo_dir / ".github" / "workflows" / "ci.yml"
+    wf.write_text("name: CI\n", encoding="utf-8")
+    profile = RepoProfile(
+        has_github_workflows=True,
+        workflow_files=[".github/workflows/ci.yml"],
+    )
+
+    timeout_res = CommandResult(
+        args=(),
+        returncode=None,
+        stdout="",
+        stderr="",
+        duration_ms=120000,
+        timed_out=True,
+        error_message="Eksekusi melebihi batas timeout.",
+    )
+    corrupt_res = CommandResult(
+        args=(),
+        returncode=0,
+        stdout="{not-valid-json",
+        stderr="",
+        duration_ms=10,
+    )
+
+    monkeypatch.setattr(
+        "oss_assess.scanners.osv_scanner.resolve_binary", lambda _name: "/usr/bin/osv-scanner"
+    )
+    monkeypatch.setattr(
+        "oss_assess.scanners.gitleaks.resolve_binary", lambda _name: "/usr/bin/gitleaks"
+    )
+    monkeypatch.setattr(
+        "oss_assess.scanners.zizmor.resolve_binary", lambda _name: "/usr/bin/zizmor"
+    )
+    monkeypatch.setattr(
+        "oss_assess.scanners.actionlint.resolve_binary", lambda _name: "/usr/bin/actionlint"
+    )
+
+    assert (
+        OsvScannerAdapter()
+        .run(repo_dir, repo, profile, StubRunner(timeout_res), test_settings)
+        .status
+        == ScannerStatus.TIMEOUT
+    )
+    assert (
+        GitleaksAdapter()
+        .run(repo_dir, repo, profile, StubRunner(corrupt_res), test_settings)
+        .status
+        == ScannerStatus.ERROR
+    )
+    assert (
+        ZizmorAdapter().run(repo_dir, repo, profile, StubRunner(corrupt_res), test_settings).status
+        == ScannerStatus.ERROR
+    )
+    assert (
+        ActionlintAdapter()
+        .run(repo_dir, repo, profile, StubRunner(corrupt_res), test_settings)
+        .status
+        == ScannerStatus.ERROR
+    )
+
+
+def test_extract_pure_version_helper() -> None:
+    from oss_assess.subprocess_runner import extract_pure_version
+
+    assert extract_pure_version("osv-scanner version: 2.8.1\ncommit: abc") == "2.8.1"
+    assert extract_pure_version("zizmor 1.34.0") == "1.34.0"
+    assert extract_pure_version("v8.21.2") == "8.21.2"
+    assert extract_pure_version("") is None
+
+
+def test_osv_multiversion_dedup_and_report_size_limit(
+    monkeypatch, test_settings: AppSettings
+) -> None:
+    import json
+
+    from oss_assess.config import AppSettings as SettingsCls
+
+    raw = json.dumps(
+        {
+            "results": [
+                {
+                    "source": {"path": "bun.lock", "type": "lockfile"},
+                    "packages": [
+                        {
+                            "package": {"name": "vite", "version": "5.4.21", "ecosystem": "npm"},
+                            "vulnerabilities": [
+                                {
+                                    "id": "GHSA-vite-1",
+                                    "summary": "Vite issue",
+                                    "database_specific": {"severity": "CRITICAL"},
+                                }
+                            ],
+                        },
+                        {
+                            "package": {"name": "vite", "version": "7.0.6", "ecosystem": "npm"},
+                            "vulnerabilities": [
+                                {
+                                    "id": "GHSA-vite-1",
+                                    "summary": "Vite issue",
+                                    "database_specific": {"severity": "CRITICAL"},
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "source": {"path": "apps/web/package-lock.json", "type": "lockfile"},
+                    "packages": [
+                        {
+                            "package": {"name": "vite", "version": "7.2.2", "ecosystem": "npm"},
+                            "vulnerabilities": [
+                                {
+                                    "id": "GHSA-vite-1",
+                                    "summary": "Vite issue",
+                                    "database_specific": {"severity": "CRITICAL"},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ]
+        }
+    )
+    findings = parse_osv_json(raw)
+    assert len(findings) == 1
+    assert findings[0].metadata["affected_versions"] == ["5.4.21", "7.0.6", "7.2.2"]
+    assert findings[0].metadata["source_paths"] == [
+        "apps/web/package-lock.json",
+        "bun.lock",
+    ]
+    assert "(3 versi)" in findings[0].title
+
+    # Uji --output-file melebihi batas max_report_bytes -> ERROR eksplisit
+    repo_dir = test_settings.clones_dir / "big-osv"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    small_settings = SettingsCls(
+        data_dir=test_settings.data_dir,
+        max_report_bytes=32,
+        start_worker=False,
+    )
+    monkeypatch.setattr(
+        "oss_assess.scanners.osv_scanner.resolve_binary", lambda _n: "/usr/bin/osv-scanner"
+    )
+
+    class BigFileRunner:
+        def __init__(self) -> None:
+            self.args: list[str] = []
+
+        def run(self, args, *, env, timeout, cwd=None, extra_secrets=()):
+            self.args = list(args)
+            out_idx = self.args.index("--output-file") + 1
+            Path(self.args[out_idx]).write_text("{" + ("a" * 200) + "}", encoding="utf-8")
+            return CommandResult(
+                args=tuple(args), returncode=1, stdout="", stderr="", duration_ms=5
+            )
+
+        def get_version(self, binary_path, *, env, timeout=10, version_args=("--version",)):
+            return "2.8.1"
+
+    big_runner = BigFileRunner()
+    res_big = OsvScannerAdapter().run(
+        repo_dir, _sample_repo(), RepoProfile(), big_runner, small_settings
+    )
+    assert res_big.status == ScannerStatus.ERROR
+    assert "melebihi batas" in res_big.reason
+    assert "--output-file" in big_runner.args
+    assert "--all-packages" not in big_runner.args
+    assert "--call-analysis" not in big_runner.args
+
+    # Uji cmd_result.truncated -> ERROR eksplisit sebelum JSONDecodeError
+    trunc_runner = StubRunner(
+        CommandResult(
+            args=(),
+            returncode=1,
+            stdout='{"results": [',
+            stderr="",
+            duration_ms=5,
+            truncated=True,
+        )
+    )
+    res_trunc = OsvScannerAdapter().run(
+        repo_dir, _sample_repo(), RepoProfile(), trunc_runner, test_settings
+    )
+    assert res_trunc.status == ScannerStatus.ERROR
+    assert "terpotong" in res_trunc.reason
+
+
+def test_zizmor_bare_filename_and_no_duplicate_description(tmp_path: Path) -> None:
+    import json
+
+    from oss_assess.scanners.zizmor import parse_zizmor_json
+
+    repo_dir = tmp_path / "repo"
+    wf_dir = repo_dir / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+
+    raw = json.dumps(
+        [
+            {
+                "ident": "unpinned-uses",
+                "desc": "unpinned action reference",
+                "determinations": {"severity": "High", "confidence": "Low"},
+                "locations": [
+                    {
+                        "symbolic": {
+                            "kind": "Primary",
+                            "key": {"Local": {"given_path": "ci.yml"}},
+                            "annotation": "not pinned",
+                        },
+                        "concrete": {"location": {"start_point": {"row": 11}}},
+                    }
+                ],
+            },
+            {
+                "ident": "unpinned-uses",
+                "desc": "unpinned action reference",
+                "determinations": {"severity": "High", "confidence": "Low"},
+                "locations": [
+                    {
+                        "symbolic": {
+                            "kind": "Primary",
+                            "key": {"Local": {"given_path": "ci.yml"}},
+                            "annotation": "second occurrence",
+                        },
+                        "concrete": {"location": {"start_point": {"row": 11}}},
+                    }
+                ],
+            },
+        ]
+    )
+    findings = parse_zizmor_json(raw, repo_dir=repo_dir, workflows_dir=wf_dir)
+    assert len(findings) == 2
+    assert findings[0].file_path == ".github/workflows/ci.yml"
+    assert findings[0].line_number == 12
+    assert findings[0].description == ""
+    assert findings[0].finding_id != findings[1].finding_id
+
+
+def test_scoring_calibration_placeholder_and_ci_hygiene_vs_real_critical() -> None:
+    from oss_assess.models import NormalizedFinding
+
+    hygiene_and_placeholders = [
+        NormalizedFinding(
+            finding_id=f"gl-{i}",
+            scanner="gitleaks",
+            severity=Severity.HIGH,
+            category="secret-leak",
+            title="placeholder",
+            metadata={"possible_placeholder": True},
+        )
+        for i in range(10)
+    ] + [
+        NormalizedFinding(
+            finding_id=f"zm-{i}",
+            scanner="zizmor",
+            severity=Severity.HIGH,
+            category="ci-workflow-security",
+            title="unpinned-uses: not pinned",
+            metadata={"ident": "unpinned-uses", "confidence": "Low"},
+        )
+        for i in range(30)
+    ]
+    summary_low = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="gitleaks",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=hygiene_and_placeholders[:10],
+            ),
+            ScannerRunResult(
+                scanner_name="zizmor",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=hygiene_and_placeholders[10:],
+            ),
+        ]
+    )
+    assert summary_low.severity_counts["CRITICAL"] == 0
+    assert summary_low.risk_score <= 44
+    assert summary_low.risk_level.value != "CRITICAL"
+
+    real_critical = [
+        NormalizedFinding(
+            finding_id=f"osv-crit-{i}",
+            scanner="osv-scanner",
+            severity=Severity.CRITICAL,
+            category="dependency-vulnerability",
+            title=f"GHSA-crit-{i}",
+        )
+        for i in range(3)
+    ]
+    summary_crit = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="osv-scanner",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=real_critical,
+            )
+        ]
+    )
+    assert summary_crit.risk_score >= 70
+    assert summary_crit.risk_level.value == "CRITICAL"
+
+
+def test_gitleaks_fixture_and_keymap_low_signal_classification() -> None:
+    import json
+
+    raw = json.dumps(
+        [
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Fixture secret",
+                "File": "crates/app/tests/fixtures/sample.json",
+                "StartLine": 4,
+                "Entropy": 4.2,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Test dir secret",
+                "File": "test/auth_helper.py",
+                "StartLine": 2,
+                "Entropy": 4.1,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Mocks dir secret",
+                "File": "src/mocks/api.ts",
+                "StartLine": 10,
+                "Entropy": 4.3,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Spec file secret",
+                "File": "src/auth.spec.ts",
+                "StartLine": 7,
+                "Entropy": 4.4,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Test file secret",
+                "File": "src/auth.test.js",
+                "StartLine": 9,
+                "Entropy": 4.4,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Keymap JSON low entropy",
+                "File": "assets/keymaps/default-macos.json",
+                "StartLine": 120,
+                "Entropy": 3.4,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Keybindings JSON low entropy",
+                "File": "config/keybindings.json",
+                "StartLine": 15,
+                "Entropy": 3.79,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Keymap JSON high entropy",
+                "File": "assets/keymaps/suspicious.json",
+                "StartLine": 5,
+                "Entropy": 4.1,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Rust prod code high entropy",
+                "File": "src/keymap.rs",
+                "StartLine": 20,
+                "Entropy": 4.5,
+            },
+            {
+                "RuleID": "generic-api-key",
+                "Description": "Rust prod code low entropy",
+                "File": "src/auth.rs",
+                "StartLine": 30,
+                "Entropy": 3.2,
+            },
+            {
+                "RuleID": "github-pat",
+                "Description": "Wrong rule id on keymap",
+                "File": "assets/keymaps/default.json",
+                "StartLine": 3,
+                "Entropy": 3.1,
+            },
+        ]
+    )
+    findings = parse_gitleaks_json(raw)
+    assert len(findings) == 11
+
+    # Semua path test/fixtures/mocks/*.test.*/*.spec.* ditandai possible_placeholder
+    for idx in range(5):
+        assert findings[idx].metadata["possible_placeholder"] is True
+        assert findings[idx].metadata["low_signal_hint"] is False
+
+    # Hanya *.json keymap/keybinding dengan generic-api-key & entropy < 3.8
+    assert findings[5].metadata["possible_placeholder"] is False
+    assert findings[5].metadata["low_signal_hint"] is True
+    assert findings[6].metadata["possible_placeholder"] is False
+    assert findings[6].metadata["low_signal_hint"] is True
+
+    # Entropi tinggi, file .rs, atau rule selain generic-api-key TIDAK diturunkan
+    for idx in (7, 8, 9, 10):
+        assert findings[idx].metadata["possible_placeholder"] is False
+        assert findings[idx].metadata["low_signal_hint"] is False
+
+    # Verifikasi bobot scoring: keymap low_signal (1) < fixture (2) < prod .rs (15)
+    s_keymap = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="gitleaks",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[findings[5]],
+            )
+        ]
+    )
+    s_fixture = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="gitleaks",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[findings[0]],
+            )
+        ]
+    )
+    s_prod_rs = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="gitleaks",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[findings[8]],
+            )
+        ]
+    )
+    assert s_keymap.risk_score == 1
+    assert s_fixture.risk_score == 2
+    assert s_prod_rs.risk_score == 15
+
+
+def test_scoring_caps_ci_hygiene_73_unpinned_uses_without_critical() -> None:
+    from oss_assess.models import NormalizedFinding
+
+    unpinned_medium = [
+        NormalizedFinding(
+            finding_id=f"zm-med-{i}",
+            scanner="zizmor",
+            severity=Severity.HIGH,
+            category="ci-workflow-security",
+            title="unpinned-uses: not pinned",
+            metadata={"ident": "unpinned-uses", "confidence": "Medium"},
+        )
+        for i in range(73)
+    ]
+    unpinned_low = [
+        NormalizedFinding(
+            finding_id=f"zm-low-{i}",
+            scanner="zizmor",
+            severity=Severity.HIGH,
+            category="ci-workflow-security",
+            title="unpinned-uses: not pinned",
+            metadata={"ident": "unpinned-uses", "confidence": "Low"},
+        )
+        for i in range(20)
+    ]
+    summary = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="zizmor",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=unpinned_medium + unpinned_low,
+            )
+        ]
+    )
+    assert summary.severity_counts["CRITICAL"] == 0
+    assert summary.risk_score == 28  # 20 (cap unpinned/artipacked) + 8 (cap confidence Low)
+    assert summary.risk_score < 100
+    assert summary.risk_level.value != "CRITICAL"
+
+    breakdown_by_label = {row["severity"]: row for row in summary.score_breakdown}
+    med_row = breakdown_by_label["CI hygiene (unpinned/artipacked)"]
+    assert med_row["count"] == 73
+    assert med_row["points"] == 20
+    assert med_row["cap"] == 20
+    assert med_row["raw_points"] == 146
+    assert med_row["capped"] is True
+
+    low_row = breakdown_by_label["CI hygiene (confidence Low)"]
+    assert low_row["count"] == 20
+    assert low_row["points"] == 8
+    assert low_row["cap"] == 8
+    assert low_row["raw_points"] == 20
+    assert low_row["capped"] is True

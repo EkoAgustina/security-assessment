@@ -1,0 +1,10 @@
+[
+  {
+    "RuleID": "github-pat",
+    "Description": "Detected a GitHub Personal Access Token",
+    "File": "config/settings.py",
+    "StartLine": 12,
+    "Commit": "abcdef1234567890",
+    "Secret": "REDACTED"
+  }
+]

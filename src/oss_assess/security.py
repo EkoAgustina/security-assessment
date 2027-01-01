@@ -1,0 +1,295 @@
+"""Kontrol keamanan inti untuk aplikasi web dan eksekusi lokal."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import re
+import secrets
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from oss_assess.models import ParsedRepo
+
+SAFE_DEFAULT_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
+GITHUB_PATH_RE = re.compile(
+    r"^/([A-Za-z0-9](?:[A-Za-z0-9._-]{0,38}))/([A-Za-z0-9._-]{1,100})(?:\.git)?/?$"
+)
+SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+TOKEN_PATTERNS = (
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+)
+
+CSP_HEADER_VALUE = (
+    "default-src 'none'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "form-action 'self'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'"
+)
+
+
+class SecurityError(ValueError):
+    """Dilempar ketika validasi keamanan gagal."""
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def validate_github_url(raw_url: str, raw_ref: str | None = None) -> ParsedRepo:
+    """Validasi ketat URL repositori GitHub dan ref/tag opsional."""
+    if not isinstance(raw_url, str):
+        raise SecurityError("URL repositori harus berupa teks.")
+    if _has_control_chars(raw_url):
+        raise SecurityError("URL repositori mengandung karakter kontrol tidak valid.")
+
+    url = raw_url.strip()
+    if not url:
+        raise SecurityError("URL repositori tidak boleh kosong.")
+    if len(url) > 512:
+        raise SecurityError("URL repositori terlalu panjang.")
+    if _has_control_chars(url) or any(ch.isspace() for ch in url):
+        raise SecurityError("URL repositori mengandung spasi atau karakter kontrol tidak valid.")
+    if url.startswith("-"):
+        raise SecurityError("URL repositori tidak boleh diawali tanda '-'.")
+    if "\\" in url:
+        raise SecurityError("URL repositori tidak boleh mengandung backslash.")
+
+    parts = urlsplit(url)
+    if parts.scheme != "https":
+        raise SecurityError("Hanya protokol HTTPS yang diizinkan (https://github.com/owner/repo).")
+    if parts.username or parts.password or "@" in parts.netloc:
+        raise SecurityError("URL tidak boleh mengandung kredensial/userinfo.")
+    if parts.port is not None:
+        raise SecurityError("Port kustom tidak diizinkan pada URL GitHub.")
+    if parts.query or parts.fragment:
+        raise SecurityError("Query string dan fragment tidak diizinkan pada URL GitHub.")
+
+    hostname = (parts.hostname or "").lower()
+    if hostname != "github.com":
+        raise SecurityError("Hanya domain github.com yang diizinkan.")
+
+    match = GITHUB_PATH_RE.fullmatch(parts.path)
+    if not match:
+        raise SecurityError("Format URL harus https://github.com/<owner>/<repo>.")
+
+    owner, repo = match.group(1), match.group(2)
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    if not repo or repo in {".", ".."} or repo.startswith("-") or repo.endswith("."):
+        raise SecurityError("Nama repositori tidak valid.")
+    if owner in {".", ".."} or owner.startswith("-") or owner.endswith("."):
+        raise SecurityError("Nama pemilik repositori tidak valid.")
+
+    ref = validate_git_ref(raw_ref)
+    display_url = f"https://github.com/{owner}/{repo}"
+    clone_url = f"{display_url}.git"
+    return ParsedRepo(
+        owner=owner,
+        repo=repo,
+        clone_url=clone_url,
+        display_url=display_url,
+        ref=ref,
+    )
+
+
+def validate_git_ref(raw_ref: str | None) -> str | None:
+    """Validasi ref/tag/branch opsional berdasarkan allowlist karakter aman."""
+    if raw_ref is None:
+        return None
+    if _has_control_chars(raw_ref):
+        raise SecurityError("Ref/tag mengandung karakter kontrol tidak valid.")
+    ref = raw_ref.strip()
+    if not ref:
+        return None
+    if _has_control_chars(ref) or any(ch.isspace() for ch in ref):
+        raise SecurityError("Ref/tag mengandung spasi atau karakter kontrol tidak valid.")
+    if ref.startswith("-") or ref.startswith("/") or ref.endswith("/") or ref.endswith("."):
+        raise SecurityError("Format ref/tag tidak valid.")
+    if ".." in ref or "//" in ref or "@{" in ref or ref.endswith(".lock"):
+        raise SecurityError("Ref/tag mengandung pola yang tidak diizinkan.")
+    if not SAFE_REF_RE.fullmatch(ref):
+        raise SecurityError("Ref/tag hanya boleh berisi huruf, angka, '.', '_', '-', dan '/'.")
+    return ref
+
+
+def ensure_within_base(target: Path, base_dir: Path, *, allow_equal: bool = False) -> Path:
+    """Pastikan path berada di dalam base_dir setelah resolve()."""
+    resolved_base = base_dir.resolve()
+    resolved_target = target.resolve()
+    if not resolved_target.is_relative_to(resolved_base):
+        raise SecurityError(
+            f"Path berada di luar batas direktori yang diizinkan: {resolved_target}"
+        )
+    if not allow_equal and resolved_target == resolved_base:
+        raise SecurityError("Path target tidak boleh sama dengan direktori dasar.")
+    return resolved_target
+
+
+def sanitize_env(
+    *,
+    cache_dir: Path,
+    base_env: Mapping[str, str] | None = None,
+    extra: Mapping[str, str] | None = None,
+    include_github_token: bool = False,
+    github_token: str | None = None,
+    osv_db_dir: Path | None = None,
+    is_git_command: bool = False,
+) -> dict[str, str]:
+    """Bangun environment minimal berbasis allowlist tanpa kredensial host."""
+    source = os.environ if base_env is None else base_env
+    resolved_cache = str(cache_dir.resolve())
+    path_value = source.get("PATH") or SAFE_DEFAULT_PATH
+
+    clean_env: dict[str, str] = {
+        "PATH": path_value,
+        "HOME": resolved_cache,
+        "TMPDIR": resolved_cache,
+        "XDG_CACHE_HOME": resolved_cache,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+    if is_git_command:
+        clean_env["GIT_TERMINAL_PROMPT"] = "0"
+        clean_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        clean_env["GIT_ATTR_NOSYSTEM"] = "1"
+        clean_env["GIT_OPTIONAL_LOCKS"] = "0"
+
+    if osv_db_dir is not None:
+        clean_env["OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"] = str(osv_db_dir.resolve())
+
+    if include_github_token:
+        token = (github_token or "").strip()
+        if token:
+            clean_env["GITHUB_TOKEN"] = token
+
+    if extra:
+        for key, value in extra.items():
+            # Jangan pernah mengizinkan penyuntikan kredensial diam-diam lewat extra
+            upper_key = key.upper()
+            if "TOKEN" in upper_key or "SECRET" in upper_key or "PASSWORD" in upper_key:
+                continue
+            if "API_KEY" in upper_key or "CREDENTIAL" in upper_key:
+                continue
+            clean_env[key] = value
+
+    return clean_env
+
+
+def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
+    """Samarkan nilai rahasia dan pola token GitHub sebelum disimpan atau ditampilkan."""
+    redacted = text
+    for secret in extra_secrets:
+        if secret and len(secret) >= 6:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    for pattern in TOKEN_PATTERNS:
+        redacted = pattern.sub("[REDACTED_TOKEN]", redacted)
+    return redacted
+
+
+def parse_local_host_header(host_header: str | None) -> tuple[str, int] | None:
+    """Parse dan validasi ketat header Host (hanya 127.0.0.1/localhost + port valid)."""
+    if not host_header:
+        return None
+    if _has_control_chars(host_header):
+        return None
+    raw = host_header.strip().lower()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+    if "/" in raw or "@" in raw or "\\" in raw or "?" in raw or "#" in raw:
+        return None
+    if raw.startswith("[") or "]" in raw:
+        return None
+
+    if ":" in raw:
+        parts = raw.split(":")
+        if len(parts) != 2:
+            return None
+        hostname, port_str = parts
+        if not port_str or not (port_str.isascii() and port_str.isdigit()):
+            return None
+        port = int(port_str)
+        if not (1 <= port <= 65535):
+            return None
+    else:
+        hostname = raw
+        port = 80
+
+    if hostname not in ALLOWED_LOCAL_HOSTS:
+        return None
+    return hostname, port
+
+
+def is_allowed_host_header(host_header: str | None) -> bool:
+    """Pastikan header Host hanya mengarah ke 127.0.0.1 atau localhost dengan port valid."""
+    return parse_local_host_header(host_header) is not None
+
+
+def is_allowed_origin_header(
+    origin_header: str | None,
+    host_header: str | None,
+    *,
+    allow_path: bool = False,
+) -> bool:
+    """Cocokkan Origin/Referer secara ketat (scheme http + hostname + port == Host)."""
+    if origin_header is None:
+        return True
+    if _has_control_chars(origin_header):
+        return False
+    raw = origin_header.strip()
+    if not raw or raw.lower() == "null" or any(ch.isspace() for ch in raw):
+        return False
+
+    expected = parse_local_host_header(host_header)
+    if expected is None:
+        return False
+    expected_host, expected_port = expected
+
+    parts = urlsplit(raw)
+    if parts.scheme != "http":
+        return False
+    if parts.username or parts.password or "@" in parts.netloc:
+        return False
+    if not allow_path and (parts.path or parts.query or parts.fragment):
+        return False
+
+    hostname = (parts.hostname or "").lower()
+    if hostname not in ALLOWED_LOCAL_HOSTS:
+        return False
+    try:
+        origin_port = 80 if parts.port is None else parts.port
+    except ValueError:
+        return False
+
+    return hostname == expected_host and origin_port == expected_port
+
+
+def generate_csrf_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def verify_csrf_token(cookie_token: str | None, submitted_token: str | None) -> bool:
+    if not cookie_token or not submitted_token:
+        return False
+    return hmac.compare_digest(cookie_token, submitted_token)
+
+
+def security_headers() -> dict[str, str]:
+    """Header keamanan HTTP standar untuk semua respons."""
+    return {
+        "Content-Security-Policy": CSP_HEADER_VALUE,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        # Gunakan same-origin (bukan no-referrer) agar browser tidak mengirim Origin: null
+        # pada form POST lokal sekaligus tetap tidak membocorkan referrer ke situs eksternal.
+        "Referrer-Policy": "same-origin",
+        "Cache-Control": "no-store",
+    }
