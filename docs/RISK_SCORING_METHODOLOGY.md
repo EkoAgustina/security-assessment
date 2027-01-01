@@ -68,7 +68,9 @@ Because static scanners vary substantially in precision and exploitability conte
 
 Each finding's individual effective risk is:
 
-$$r_i = I_i \cdot L_i$$
+```math
+r_i = I_i \cdot L_i
+```
 
 Signal qualification rules:
 - **Serious signal:** `severity in {CRITICAL, HIGH}` and $L_i \ge 0.35$.
@@ -95,20 +97,29 @@ Before aggregating the `dependencies` domain, findings emitted by `osv-scanner` 
 
 Within each active domain $d$, individual finding risks are sorted descending: $r_1 \ge r_2 \ge \dots \ge r_n$.
 - Peak single-finding risk: $r_1$.
-- Effective domain ceiling: $C_d = \min(M_d,\; r_1 + \Delta_d)$.
+- Effective domain ceiling: $C_d = \min(M_d, r_1 + \Delta_d)$.
 - Volume amplification over remaining findings ($\lambda = 0.35$):
 
-$$U_d = \begin{cases} 0 & \text{if } n = 1 \\ 1 - \prod_{k=2}^{n} (1 - 0.35 \cdot r_k) & \text{if } n > 1 \end{cases}$$
+```math
+U_d = \begin{cases}
+0 & \text{if } n = 1 \\
+1 - \prod_{k=2}^{n} (1 - 0.35 \cdot r_k) & \text{if } n > 1
+\end{cases}
+```
 
 - Domain risk:
 
-$$R_d = \min\!\left(M_d,\; r_1 + \max(0,\; C_d - r_1) \cdot U_d\right)$$
+```math
+R_d = \min\left(M_d, r_1 + \max(0, C_d - r_1) \cdot U_d\right)
+```
 
 ### Step 4 — Cross-Domain Noisy-OR Aggregation
 
-Combining independent domain risks via complementary probability (Pearl 1988):
+Combining independent domain risks via complementary probability (Pearl 1988) yields the aggregate risk $R_{\text{total}}$ and `raw_score` (denoted $S_{\text{raw}}$):
 
-$$R_{\text{total}} = 1 - \prod_{d \in \mathcal{D}_{\text{active}}} (1 - R_d), \qquad \text{raw\_score} = \text{round}(100 \cdot R_{\text{total}})$$
+```math
+R_{\text{total}} = 1 - \prod_{d \in \mathcal{D}_{\text{active}}} (1 - R_d), \qquad S_{\text{raw}} = \text{round}(100 \cdot R_{\text{total}})
+```
 
 ### Step 5 — Evidence Gates & NIST SP 800-30 Qualitative Bands
 
@@ -134,7 +145,7 @@ Evidence gates ensure high finding volume never produces an unsubstantiated `CRI
 
 1. **Single confirmed Opengrep `CRITICAL` backdoor (`confidence=HIGH`):**
    - $I_1 = 0.95$, $L_1 = 0.90 \Rightarrow r_1 = 0.855$.
-   - $R_{\text{source\_code}} = 0.855$, $R_{\text{total}} = 0.855 \Rightarrow \text{score} = 86$ (`CRITICAL`).
+   - $R_{\text{source-code}} = 0.855$, $R_{\text{total}} = 0.855 \Rightarrow \text{score} = 86$ (`CRITICAL`).
 2. **200 Malcontent `MEDIUM` capability signals alone:**
    - $I_i = 0.55$, $L_i = 0.10 \Rightarrow r_i = 0.055$.
    - Domain ceiling for MEDIUM-only `behavior` is $M_d = 0.18$, $C_d = \min(0.18, 0.055 + 0.12) = 0.175$.
