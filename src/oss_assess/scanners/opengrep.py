@@ -86,13 +86,13 @@ def parse_opengrep_json(
         return []
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
-        raise ValueError("Output JSON Opengrep harus berbentuk object.")
+        raise ValueError("Opengrep JSON output must be an object.")
 
     results = payload.get("results")
     if results is None:
         return []
     if not isinstance(results, list):
-        raise ValueError("Field 'results' pada JSON Opengrep harus berbentuk array.")
+        raise ValueError("Opengrep JSON 'results' field must be an array.")
 
     findings: list[NormalizedFinding] = []
     seen_ids: dict[str, int] = {}
@@ -140,7 +140,7 @@ def parse_opengrep_json(
                 scanner="opengrep",
                 severity=severity,
                 category=category,
-                title=f"Pola kode berisiko ({rule_id})",
+                title=f"Risky code pattern ({rule_id})",
                 description=message,
                 file_path=file_path,
                 line_number=line_number,
@@ -155,7 +155,8 @@ class OpengrepAdapter(ScannerAdapter):
     name = "opengrep"
     binary_name = "opengrep"
     phase = ExecutionPhase.SCAN
-    ecosystem_requirement = "Semua repositori (rule YAML lokal)"
+    ecosystem_requirement = "All repositories (local YAML rules)"
+    description = "Offline SAST rules for supply-chain backdoors, obfuscation, and exfiltration"
     requires_github_token = False
     version_args = ("--version",)
 
@@ -174,10 +175,11 @@ class OpengrepAdapter(ScannerAdapter):
                 binary_name=self.binary_name,
                 phase=self.phase,
                 ecosystem_requirement=self.ecosystem_requirement,
+                description=self.description,
                 requires_github_token=False,
                 available=False,
                 ready=False,
-                note=f"Biner '{self.binary_name}' belum terpasang di PATH atau data_dir/bin.",
+                note=f"Binary '{self.binary_name}' is not installed in PATH or data_dir/bin.",
             )
 
         active_runner = runner or SafeSubprocessRunner(max_output_bytes=settings.max_output_bytes)
@@ -194,14 +196,15 @@ class OpengrepAdapter(ScannerAdapter):
                 binary_name=self.binary_name,
                 phase=self.phase,
                 ecosystem_requirement=self.ecosystem_requirement,
+                description=self.description,
                 requires_github_token=False,
                 available=True,
                 binary_path=binary_path,
                 version=version,
                 ready=False,
                 note=(
-                    "Direktori rule YAML lokal Opengrep tidak ditemukan atau kosong; "
-                    "scanner akan ditandai SKIPPED."
+                    "Local Opengrep YAML rules directory is missing or empty; "
+                    "scanner will be marked SKIPPED."
                 ),
             )
         return ScannerAvailability(
@@ -209,12 +212,13 @@ class OpengrepAdapter(ScannerAdapter):
             binary_name=self.binary_name,
             phase=self.phase,
             ecosystem_requirement=self.ecosystem_requirement,
+            description=self.description,
             requires_github_token=False,
             available=True,
             binary_path=binary_path,
             version=version,
             ready=True,
-            note="Siap digunakan (rule YAML lokal).",
+            note="Ready to run (local YAML rules).",
         )
 
     def run(
@@ -230,7 +234,7 @@ class OpengrepAdapter(ScannerAdapter):
         if not binary_path:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Biner 'opengrep' belum terpasang di PATH atau data_dir/bin.",
+                reason="Binary 'opengrep' is not installed in PATH or data_dir/bin.",
                 started_at=started_at,
             )
 
@@ -238,7 +242,7 @@ class OpengrepAdapter(ScannerAdapter):
         if not _has_yaml_rules(resolved_rules_dir):
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Direktori rule YAML lokal Opengrep tidak ditemukan atau kosong.",
+                reason="Local Opengrep YAML rules directory is missing or empty.",
                 binary_path=binary_path,
                 started_at=started_at,
             )
@@ -294,8 +298,8 @@ class OpengrepAdapter(ScannerAdapter):
                     return self.make_result(
                         status=ScannerStatus.ERROR,
                         reason=(
-                            f"Ukuran laporan JSON Opengrep ({file_size} byte) melebihi batas "
-                            f"{settings.max_report_bytes} byte."
+                            f"Opengrep JSON report ({file_size} bytes) exceeded the "
+                            f"{settings.max_report_bytes}-byte limit."
                         ),
                         binary_path=binary_path,
                         binary_version=version,
@@ -307,7 +311,7 @@ class OpengrepAdapter(ScannerAdapter):
             elif cmd_result.truncated:
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason="Output Opengrep terpotong melebihi batas memori.",
+                    reason="Opengrep output was truncated due to memory limits.",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -326,7 +330,7 @@ class OpengrepAdapter(ScannerAdapter):
                 )
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason=f"Opengrep gagal ({detail})",
+                    reason=f"Opengrep failed ({detail})",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -346,7 +350,7 @@ class OpengrepAdapter(ScannerAdapter):
                     )
                     return self.make_result(
                         status=ScannerStatus.ERROR,
-                        reason=f"Opengrep gagal ({detail})",
+                        reason=f"Opengrep failed ({detail})",
                         binary_path=binary_path,
                         binary_version=version,
                         duration_ms=cmd_result.duration_ms,
@@ -355,7 +359,7 @@ class OpengrepAdapter(ScannerAdapter):
                     )
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason=f"Gagal mem-parse output JSON Opengrep: {exc}",
+                    reason=f"Failed to parse Opengrep JSON output: {exc}",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -366,9 +370,9 @@ class OpengrepAdapter(ScannerAdapter):
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,
-            reason=f"{len(findings)} pola kode berisiko terdeteksi."
+            reason=f"{len(findings)} risky code patterns detected."
             if findings
-            else "Tidak ada pola kode berisiko terdeteksi dari rule lokal.",
+            else "No risky code patterns detected by local rules.",
             binary_path=binary_path,
             binary_version=version,
             findings=findings,

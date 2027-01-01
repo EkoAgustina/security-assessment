@@ -1,10 +1,10 @@
-"""Background worker lokal non-blocking untuk menjalankan asesmen Tahap 1."""
+"""Non-blocking local background worker for repository security assessments."""
 
 from __future__ import annotations
 
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from oss_assess.collector import (
@@ -45,13 +45,17 @@ def execute_assessment_pipeline(
     store: AssessmentStore,
     runner: SafeSubprocessRunner | None = None,
     scanners: list[ScannerAdapter] | None = None,
+    selected_scanners: Sequence[str] | None = None,
     cloner: RepoCloner = clone_repository,
     metadata_fetcher: MetadataFetcher = fetch_github_metadata,
     inspector: RepoInspector = inspect_repository,
 ) -> None:
-    """Jalankan alur fetch -> scan -> scoring -> simpan SQLite -> bersihkan clone."""
+    """Run fetch -> scan -> scoring -> save SQLite -> cleanup clone pipeline."""
     active_runner = runner or SafeSubprocessRunner(max_output_bytes=settings.max_output_bytes)
     active_scanners = scanners if scanners is not None else build_stage1_scanners()
+    selected_set = (
+        {str(name) for name in selected_scanners} if selected_scanners is not None else None
+    )
     settings.ensure_dirs()
     clone_dir = settings.clones_dir / assessment_id
     extra_secrets = (settings.github_token,) if settings.github_token else ()
@@ -59,7 +63,7 @@ def execute_assessment_pipeline(
     store.update_status(
         assessment_id,
         status=JobStatus.RUNNING,
-        stage="Fase fetch: mengambil repositori",
+        stage="Fetch phase: cloning repository",
         started_at=utc_now_iso(),
     )
 
@@ -68,7 +72,7 @@ def execute_assessment_pipeline(
         store.update_status(
             assessment_id,
             status=JobStatus.RUNNING,
-            stage="Deteksi ekosistem & commit SHA",
+            stage="Inspecting ecosystems & commit SHA",
         )
         profile = inspector(cloned_path)
         if not profile.commit_sha:
@@ -89,25 +93,36 @@ def execute_assessment_pipeline(
         scan_scanners = [s for s in active_scanners if s.phase == ExecutionPhase.SCAN]
 
         for adapter in fetch_scanners:
+            if selected_set is not None and adapter.name not in selected_set:
+                results.append(_not_selected_result(adapter))
+                continue
             store.update_status(
                 assessment_id,
                 status=JobStatus.RUNNING,
-                stage=f"Fase fetch: menjalankan {adapter.name}",
+                stage=f"Fetch phase: running {adapter.name}",
             )
             results.append(
                 _run_single_scanner(adapter, cloned_path, repo, profile, active_runner, settings)
             )
 
         for adapter in scan_scanners:
+            if selected_set is not None and adapter.name not in selected_set:
+                results.append(_not_selected_result(adapter))
+                continue
             store.update_status(
                 assessment_id,
                 status=JobStatus.RUNNING,
-                stage=f"Fase scan (offline): menjalankan {adapter.name}",
+                stage=f"Offline scan phase: running {adapter.name}",
             )
             results.append(
                 _run_single_scanner(adapter, cloned_path, repo, profile, active_runner, settings)
             )
 
+        store.update_status(
+            assessment_id,
+            status=JobStatus.RUNNING,
+            stage="Finalizing & calculating risk score",
+        )
         summary = calculate_risk_summary(results)
         store.save_results(
             assessment_id,
@@ -119,20 +134,34 @@ def execute_assessment_pipeline(
         store.update_status(
             assessment_id,
             status=JobStatus.FAILED,
-            stage="Gagal mengambil repositori",
+            stage="Failed to fetch repository",
             error_message=redact_secrets(str(exc), extra_secrets),
             finished_at=utc_now_iso(),
         )
-    except Exception as exc:  # pragma: no cover - jaring pengaman fail-safe
+    except Exception as exc:  # pragma: no cover - fail-safe safety net
         store.update_status(
             assessment_id,
             status=JobStatus.FAILED,
-            stage="Kesalahan internal pemindaian",
+            stage="Internal assessment error",
             error_message=redact_secrets(str(exc), extra_secrets),
             finished_at=utc_now_iso(),
         )
     finally:
         cleanup_clone_dir(clone_dir, settings.clones_dir)
+
+
+def _not_selected_result(adapter: ScannerAdapter) -> ScannerRunResult:
+    now = utc_now_iso()
+    return ScannerRunResult(
+        scanner_name=adapter.name,
+        phase=adapter.phase,
+        status=ScannerStatus.NOT_SELECTED,
+        reason="Not selected by user for this assessment.",
+        findings=[],
+        duration_ms=0,
+        started_at=now,
+        finished_at=now,
+    )
 
 
 def _run_single_scanner(
@@ -151,17 +180,19 @@ def _run_single_scanner(
             scanner_name=adapter.name,
             phase=adapter.phase,
             status=ScannerStatus.ERROR,
-            reason=redact_secrets(f"Kesalahan adapter: {exc}", extra_secrets),
+            reason=redact_secrets(f"Adapter error: {exc}", extra_secrets),
         )
 
 
 class AssessmentWorker:
-    """Antrean thread tunggal in-process agar UI web tidak pernah terblokir."""
+    """In-process single-thread queue so the web UI stays responsive."""
 
     def __init__(self, settings: AppSettings, store: AssessmentStore) -> None:
         self.settings = settings
         self.store = store
-        self._queue: queue.Queue[tuple[str, ParsedRepo] | None] = queue.Queue()
+        self._queue: queue.Queue[tuple[str, ParsedRepo, tuple[str, ...] | None] | None] = (
+            queue.Queue()
+        )
         self._thread: threading.Thread | None = None
         self._started = False
         self._lock = threading.Lock()
@@ -186,8 +217,14 @@ class AssessmentWorker:
         if thread is not None:
             thread.join(timeout=5)
 
-    def enqueue(self, assessment_id: str, repo: ParsedRepo) -> None:
-        self._queue.put((assessment_id, repo))
+    def enqueue(
+        self,
+        assessment_id: str,
+        repo: ParsedRepo,
+        selected_scanners: Sequence[str] | None = None,
+    ) -> None:
+        selected_tuple = tuple(selected_scanners) if selected_scanners is not None else None
+        self._queue.put((assessment_id, repo, selected_tuple))
 
     def _loop(self) -> None:
         while True:
@@ -195,12 +232,13 @@ class AssessmentWorker:
             try:
                 if item is None:
                     return
-                assessment_id, repo = item
+                assessment_id, repo, selected_scanners = item
                 execute_assessment_pipeline(
                     assessment_id,
                     repo,
                     settings=self.settings,
                     store=self.store,
+                    selected_scanners=selected_scanners,
                 )
             finally:
                 self._queue.task_done()

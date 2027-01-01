@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,7 +10,6 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">OSS Security Assessment</a>
-      <span class="badge badge-neutral">Tahap 1 &middot; Lokal &middot; Tanpa Docker</span>
     </div>
   </header>
 
@@ -20,9 +19,20 @@
 
   <footer class="site-footer">
     <div class="container">
-      <span>Berjalan lokal di 127.0.0.1 &middot; Rp 0 &middot; Scanner yang gagal/dilewati tidak pernah dianggap CLEAN.</span>
+      <span>Running locally on 127.0.0.1 &middot; Failed, skipped, or unselected scanners are never treated as CLEAN.</span>
     </div>
   </footer>
+
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-dialog-title">
+    <div class="dialog-body">
+      <h2 id="confirm-dialog-title">Confirm Action</h2>
+      <p id="confirm-dialog-message" class="muted"></p>
+      <div class="dialog-actions">
+        <button id="confirm-dialog-cancel" type="button" class="btn btn-secondary">Cancel</button>
+        <button id="confirm-dialog-submit" type="button" class="btn btn-danger">Confirm Delete</button>
+      </div>
+    </div>
+  </dialog>
 
   <script src="/static/app.js" defer></script>
 </body>

@@ -1,4 +1,4 @@
-"""Unit dan integration test untuk Ringkasan untuk Non-Teknis (deterministik, Rp 0)."""
+"""Unit and integration tests for the deterministic English Executive Summary."""
 
 from __future__ import annotations
 
@@ -21,7 +21,21 @@ from oss_assess.scoring import calculate_risk_summary
 from oss_assess.summary import build_executive_summary
 
 
-def test_summary_with_critical_osv_avoids_jargon_and_notes_not_malware() -> None:
+def _assert_four_facets(key_findings: list[dict[str, str]]) -> None:
+    assert key_findings
+    for kf in key_findings:
+        for field in (
+            "domain",
+            "severity_badge",
+            "what_found",
+            "significance",
+            "potential_impact",
+            "why_it_matters",
+        ):
+            assert kf.get(field), f"Missing or empty field '{field}' in key finding: {kf}"
+
+
+def test_executive_summary_critical_osv_contextual_facets() -> None:
     assessment = {
         "owner": "hunght",
         "repo_name": "CanCut",
@@ -36,86 +50,55 @@ def test_summary_with_critical_osv_avoids_jargon_and_notes_not_malware() -> None
             {
                 "scanner": "osv-scanner",
                 "severity": "CRITICAL",
+                "title": "GHSA-1 in vite",
+                "description": "Remote code execution via path traversal",
                 "metadata": {"package_name": "vite", "fixed_version": "7.3.0"},
             },
             {
                 "scanner": "osv-scanner",
                 "severity": "CRITICAL",
+                "title": "GHSA-2 in vite",
+                "description": "Arbitrary file read",
                 "metadata": {"package_name": "vite", "fixed_version": "7.3.1"},
             },
             {
                 "scanner": "osv-scanner",
                 "severity": "HIGH",
+                "title": "GHSA-3 in next",
+                "description": "Authentication bypass",
                 "metadata": {"package_name": "next", "fixed_version": "15.5.0"},
             },
             {
                 "scanner": "osv-scanner",
                 "severity": "HIGH",
+                "title": "GHSA-4 in lodash",
+                "description": "Denial of service",
                 "metadata": {"package_name": "lodash"},
-            },
-            {
-                "scanner": "osv-scanner",
-                "severity": "LOW",
-                "metadata": {"package_name": "ignored-fourth"},
             },
         ],
     }
     summary = build_executive_summary(assessment)
-    combined = " ".join(
-        [
-            summary["headline"],
-            summary["overview"],
-            *summary["highlights"],
-            *summary["next_steps"],
-            *summary["limitations"],
-        ]
-    )
-    assert "bukan otomatis tanda program berbahaya" in combined
-    assert "vite (2)" in combined
-    assert "next (1)" in combined
-    assert "3 catatan sudah memiliki versi perbaikan" in combined
-    for jargon in ("GHSA", "CVSS", "CWE", "lockfile", "unpinned-uses"):
-        assert jargon not in summary["overview"]
-        assert jargon not in summary["headline"]
-    assert len(summary["next_steps"]) <= 2
-    assert "tidak menjalankan kode" in combined
+    _assert_four_facets(summary["key_findings"])
+    dep_kf = next(k for k in summary["key_findings"] if k["domain"] == "Third-Party Dependencies")
+    assert "vite (2)" in dep_kf["what_found"]
+    assert "next (1)" in dep_kf["what_found"]
+    assert "3 of 4 have a known fixed version" in dep_kf["what_found"]
+    assert "not automatic proof of intentional malware" in dep_kf["what_found"]
+    assert "remote code execution" in dep_kf["potential_impact"].lower()
+    assert len(summary["recommended_actions"]) <= 3
+    assert "never built or executed" in " ".join(summary["limitations"])
+    combined = json.dumps(summary)
+    assert "Non-Technical" not in combined
+    assert "Non-Teknis" not in combined
 
 
-def test_summary_separates_placeholder_vs_active_gitleaks() -> None:
+def test_executive_summary_separates_actionable_placeholder_and_keymap_secrets() -> None:
     assessment = {
         "owner": "octocat",
         "repo_name": "demo",
         "coverage_complete": True,
         "risk_level": "HIGH",
-        "severity_counts": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "INFO": 0},
-        "scanner_runs": [{"scanner_name": "gitleaks", "status": "FINDINGS"}],
-        "findings": [
-            {
-                "scanner": "gitleaks",
-                "severity": "HIGH",
-                "metadata": {"possible_placeholder": True},
-            },
-            {
-                "scanner": "gitleaks",
-                "severity": "HIGH",
-                "metadata": {"possible_placeholder": False},
-            },
-        ],
-    }
-    summary = build_executive_summary(assessment)
-    highlights_text = " ".join(summary["highlights"])
-    assert "1 perlu dicek serius / bukan contoh" in highlights_text
-    assert "1 kemungkinan hanya contoh atau placeholder" in highlights_text
-    assert "ganti atau cabut aksesnya" in " ".join(summary["next_steps"])
-
-
-def test_summary_and_detail_show_low_signal_keymap_and_cap(client: TestClient) -> None:
-    assessment = {
-        "owner": "octocat",
-        "repo_name": "rust-node",
-        "coverage_complete": True,
-        "risk_level": "MEDIUM",
-        "severity_counts": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "INFO": 0},
+        "severity_counts": {"CRITICAL": 0, "HIGH": 3, "MEDIUM": 0, "LOW": 0, "INFO": 0},
         "scanner_runs": [{"scanner_name": "gitleaks", "status": "FINDINGS"}],
         "findings": [
             {
@@ -128,142 +111,25 @@ def test_summary_and_detail_show_low_signal_keymap_and_cap(client: TestClient) -
                 "severity": "HIGH",
                 "metadata": {"possible_placeholder": False, "low_signal_hint": True},
             },
+            {
+                "scanner": "gitleaks",
+                "severity": "HIGH",
+                "metadata": {"possible_placeholder": False, "low_signal_hint": False},
+            },
         ],
     }
     summary = build_executive_summary(assessment)
-    highlights_text = " ".join(summary["highlights"])
-    assert "0 perlu dicek serius / bukan contoh" in highlights_text
-    assert "1 kemungkinan hanya contoh atau placeholder" in highlights_text
-    assert "1 kemungkinan bukan rahasia (konfigurasi keymap)" in highlights_text
-    assert "ganti atau cabut aksesnya" not in " ".join(summary["next_steps"])
-
-    store: AssessmentStore = client.app.state.store
-    assessment_id = store.create_assessment(
-        ParsedRepo(
-            owner="octocat",
-            repo="rust-node",
-            clone_url="https://github.com/octocat/rust-node.git",
-            display_url="https://github.com/octocat/rust-node",
-        )
+    _assert_four_facets(summary["key_findings"])
+    sec_kf = next(
+        k for k in summary["key_findings"] if k["domain"] == "Exposed Secrets & Credentials"
     )
-    runs = [
-        ScannerRunResult(
-            scanner_name="gitleaks",
-            phase=ExecutionPhase.SCAN,
-            status=ScannerStatus.FINDINGS,
-            findings=[
-                NormalizedFinding(
-                    finding_id="gl-fixture",
-                    scanner="gitleaks",
-                    severity=Severity.HIGH,
-                    category="secret-leak",
-                    title="fixture",
-                    file_path="tests/fixtures/secret.json",
-                    metadata={"possible_placeholder": True, "low_signal_hint": False},
-                ),
-                NormalizedFinding(
-                    finding_id="gl-keymap",
-                    scanner="gitleaks",
-                    severity=Severity.HIGH,
-                    category="secret-leak",
-                    title="keymap",
-                    file_path="assets/keymaps/default.json",
-                    metadata={"possible_placeholder": False, "low_signal_hint": True},
-                ),
-            ],
-        ),
-        ScannerRunResult(
-            scanner_name="zizmor",
-            phase=ExecutionPhase.SCAN,
-            status=ScannerStatus.FINDINGS,
-            findings=[
-                NormalizedFinding(
-                    finding_id=f"zm-{i}",
-                    scanner="zizmor",
-                    severity=Severity.HIGH,
-                    category="ci-workflow-security",
-                    title="unpinned-uses",
-                    metadata={"ident": "unpinned-uses", "confidence": "Medium"},
-                )
-                for i in range(15)
-            ],
-        ),
-    ]
-    store.save_results(
-        assessment_id,
-        repo_profile=RepoProfile(detected_ecosystems=["crates.io", "npm"]),
-        scanner_runs=runs,
-        risk_summary=calculate_risk_summary(runs),
-    )
-    resp = client.get(f"/assessments/{assessment_id}")
-    assert resp.status_code == 200
-    assert "Kemungkinan placeholder / fixture" in resp.text
-    assert "Kemungkinan bukan rahasia (keymap)" in resp.text
-    assert "maks 20" in resp.text
-    assert "dari 30" in resp.text
+    assert "1 actionable (non-example)" in sec_kf["what_found"]
+    assert "1 likely placeholder/fixture" in sec_kf["what_found"]
+    assert "1 low-signal keymap config" in sec_kf["what_found"]
+    assert "revoke" in " ".join(summary["recommended_actions"]).lower()
 
 
-def test_summary_and_detail_include_opengrep_and_malcontent(client: TestClient) -> None:
-    store: AssessmentStore = client.app.state.store
-    assessment_id = store.create_assessment(
-        ParsedRepo(
-            owner="octocat",
-            repo="stage2a-demo",
-            clone_url="https://github.com/octocat/stage2a-demo.git",
-            display_url="https://github.com/octocat/stage2a-demo",
-        )
-    )
-    runs = [
-        ScannerRunResult(
-            scanner_name="opengrep",
-            phase=ExecutionPhase.SCAN,
-            status=ScannerStatus.FINDINGS,
-            findings=[
-                NormalizedFinding(
-                    finding_id="opengrep:supply-chain-curl-pipe-shell:install.sh:4",
-                    scanner="opengrep",
-                    severity=Severity.CRITICAL,
-                    category="supply-chain-backdoor",
-                    title="Pola kode berisiko (supply-chain-curl-pipe-shell)",
-                    file_path="install.sh",
-                    line_number=4,
-                    metadata={"rule_id": "supply-chain-curl-pipe-shell", "confidence": "High"},
-                )
-            ],
-        ),
-        ScannerRunResult(
-            scanner_name="malcontent",
-            phase=ExecutionPhase.SCAN,
-            status=ScannerStatus.FINDINGS,
-            findings=[
-                NormalizedFinding(
-                    finding_id="malcontent:net/download:tool.sh",
-                    scanner="malcontent",
-                    severity=Severity.HIGH,
-                    category="behavior-capability",
-                    title="Indikasi perilaku/kapabilitas berisiko (net/download)",
-                    file_path="tool.sh",
-                    metadata={"risk_score": 3, "file_sha256": "deadbeef"},
-                )
-            ],
-        ),
-    ]
-    store.save_results(
-        assessment_id,
-        repo_profile=RepoProfile(),
-        scanner_runs=runs,
-        risk_summary=calculate_risk_summary(runs),
-    )
-
-    resp = client.get(f"/assessments/{assessment_id}")
-    assert resp.status_code == 200
-    assert "Pola kode mencurigakan" in resp.text
-    assert "Indikasi kapabilitas/perilaku berkas" in resp.text
-    assert "Kode &amp; Perilaku (2)" in resp.text
-    assert "Risk Score:" in resp.text
-
-
-def test_summary_incomplete_never_claims_clean_and_lists_limitations() -> None:
+def test_executive_summary_incomplete_never_claims_clean_and_lists_limitations() -> None:
     assessment = {
         "owner": "octocat",
         "repo_name": "partial",
@@ -272,29 +138,29 @@ def test_summary_incomplete_never_claims_clean_and_lists_limitations() -> None:
         "severity_counts": {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0},
         "scanner_runs": [
             {"scanner_name": "gitleaks", "status": "PASS"},
-            {"scanner_name": "scorecard", "status": "SKIPPED"},
+            {"scanner_name": "scorecard", "status": "NOT_SELECTED"},
             {"scanner_name": "osv-scanner", "status": "ERROR"},
         ],
         "findings": [],
     }
     summary = build_executive_summary(assessment)
+    _assert_four_facets(summary["key_findings"])
     combined = " ".join(
         [
             summary["headline"],
             summary["overview"],
-            *summary["highlights"],
             *summary["limitations"],
         ]
     ).lower()
-    assert "clean" not in combined
-    assert "bersih" not in combined
-    assert "scorecard" in combined
-    assert "osv-scanner" in combined
-    assert "statis" in combined
-    assert "100%" in combined
+    assert "do not treat this repository as clean" in combined
+    assert "scorecard (not_selected)" in combined
+    assert "osv-scanner (error)" in combined
+    assert "static" in combined
 
 
-def test_summary_xss_safety_json_markdown_and_state_visibility(client: TestClient) -> None:
+def test_executive_summary_xss_safety_json_markdown_and_state_visibility(
+    client: TestClient,
+) -> None:
     xss_pkg = "<script>alert(1)</script>"
     store: AssessmentStore = client.app.state.store
     repo = ParsedRepo(
@@ -305,24 +171,23 @@ def test_summary_xss_safety_json_markdown_and_state_visibility(client: TestClien
     )
     assessment_id = store.create_assessment(repo)
 
-    # QUEUED & RUNNING tidak boleh menampilkan kartu Ringkasan untuk Non-Teknis
+    # QUEUED, RUNNING, FAILED must not show Executive Summary card
     q_resp = client.get(f"/assessments/{assessment_id}")
     assert q_resp.status_code == 200
-    assert "Ringkasan untuk Non-Teknis" not in q_resp.text
+    assert "Executive Summary" not in q_resp.text
 
     store.update_status(
-        assessment_id, status=JobStatus.RUNNING, stage="Fase scan (offline): menjalankan gitleaks"
+        assessment_id, status=JobStatus.RUNNING, stage="Offline scan phase: running gitleaks"
     )
     r_resp = client.get(f"/assessments/{assessment_id}")
     assert r_resp.status_code == 200
-    assert "Ringkasan untuk Non-Teknis" not in r_resp.text
+    assert "Executive Summary" not in r_resp.text
 
-    store.update_status(assessment_id, status=JobStatus.FAILED, stage="Gagal", error_message="err")
+    store.update_status(assessment_id, status=JobStatus.FAILED, stage="Failed", error_message="err")
     f_resp = client.get(f"/assessments/{assessment_id}")
     assert f_resp.status_code == 200
-    assert "Ringkasan untuk Non-Teknis" not in f_resp.text
+    assert "Executive Summary" not in f_resp.text
 
-    # Simpan hasil DONE dengan payload XSS pada nama paket
     runs = [
         ScannerRunResult(
             scanner_name="osv-scanner",
@@ -379,23 +244,115 @@ def test_summary_xss_safety_json_markdown_and_state_visibility(client: TestClien
 
     d_resp = client.get(f"/assessments/{assessment_id}")
     assert d_resp.status_code == 200
-    assert "Ringkasan untuk Non-Teknis" in d_resp.text
+    assert "Executive Summary" in d_resp.text
+    assert "Non-Technical" not in d_resp.text
+    assert "Non-Teknis" not in d_resp.text
+    assert "What Was Found" in d_resp.text
+    assert "Significance" in d_resp.text
+    assert "Potential Impact" in d_resp.text
+    assert "Why It Matters" in d_resp.text
     assert xss_pkg not in d_resp.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in d_resp.text
-    assert "Semua (3)" in d_resp.text
+    assert "All (3)" in d_resp.text
     assert "CRITICAL + HIGH (2)" in d_resp.text
-    assert "Kunci Rahasia (1)" in d_resp.text
-    assert "Keamanan CI (1)" in d_resp.text
-    assert "Komponen Usang (1)" in d_resp.text
+    assert "Secrets (1)" in d_resp.text
+    assert "CI Security (1)" in d_resp.text
+    assert "Dependencies (1)" in d_resp.text
 
     json_resp = client.get(f"/assessments/{assessment_id}/export/json")
     assert json_resp.status_code == 200
     data = json.loads(json_resp.text)
     assert "executive_summary" in data
-    assert data["executive_summary"]["headline"]
+    _assert_four_facets(data["executive_summary"]["key_findings"])
 
     md_resp = client.get(f"/assessments/{assessment_id}/export/markdown")
     assert md_resp.status_code == 200
-    assert md_resp.text.index("## Ringkasan untuk Non-Teknis") < md_resp.text.index(
-        "## Ringkasan Teknis"
+    assert md_resp.text.index("## Executive Summary") < md_resp.text.index("## Technical Summary")
+    assert "Non-Technical" not in md_resp.text
+
+
+def test_summary_and_detail_include_opengrep_malcontent_and_keymap(client: TestClient) -> None:
+    store: AssessmentStore = client.app.state.store
+    assessment_id = store.create_assessment(
+        ParsedRepo(
+            owner="octocat",
+            repo="stage2a-demo",
+            clone_url="https://github.com/octocat/stage2a-demo.git",
+            display_url="https://github.com/octocat/stage2a-demo",
+        )
     )
+    runs = [
+        ScannerRunResult(
+            scanner_name="gitleaks",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            findings=[
+                NormalizedFinding(
+                    finding_id="gl-fixture",
+                    scanner="gitleaks",
+                    severity=Severity.HIGH,
+                    category="secret-leak",
+                    title="fixture",
+                    file_path="tests/fixtures/secret.json",
+                    metadata={"possible_placeholder": True, "low_signal_hint": False},
+                ),
+                NormalizedFinding(
+                    finding_id="gl-keymap",
+                    scanner="gitleaks",
+                    severity=Severity.HIGH,
+                    category="secret-leak",
+                    title="keymap",
+                    file_path="assets/keymaps/default.json",
+                    metadata={"possible_placeholder": False, "low_signal_hint": True},
+                ),
+            ],
+        ),
+        ScannerRunResult(
+            scanner_name="opengrep",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            findings=[
+                NormalizedFinding(
+                    finding_id="opengrep:supply-chain-curl-pipe-shell:install.sh:4",
+                    scanner="opengrep",
+                    severity=Severity.CRITICAL,
+                    category="supply-chain-backdoor",
+                    title="Risky code pattern (supply-chain-curl-pipe-shell)",
+                    file_path="install.sh",
+                    line_number=4,
+                    metadata={"rule_id": "supply-chain-curl-pipe-shell", "confidence": "High"},
+                )
+            ],
+        ),
+        ScannerRunResult(
+            scanner_name="malcontent",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            findings=[
+                NormalizedFinding(
+                    finding_id="malcontent:net/download:tool.sh",
+                    scanner="malcontent",
+                    severity=Severity.HIGH,
+                    category="behavior-capability",
+                    title="Risky capability/behavior signal (net/download)",
+                    file_path="tool.sh",
+                    metadata={"risk_score": 3, "file_sha256": "deadbeef"},
+                )
+            ],
+        ),
+    ]
+    store.save_results(
+        assessment_id,
+        repo_profile=RepoProfile(detected_ecosystems=["crates.io", "npm"]),
+        scanner_runs=runs,
+        risk_summary=calculate_risk_summary(runs),
+    )
+
+    resp = client.get(f"/assessments/{assessment_id}")
+    assert resp.status_code == 200
+    assert "Likely placeholder / fixture" in resp.text
+    assert "Likely non-secret (keymap)" in resp.text
+    assert "Source Code Security (SAST)" in resp.text
+    assert "Behavioral &amp; Capability Signals" in resp.text
+    assert "Code &amp; Behavior (2)" in resp.text
+    assert "Risk Score:" in resp.text

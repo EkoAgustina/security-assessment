@@ -57,13 +57,13 @@ def parse_malcontent_json(
         return []
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
-        raise ValueError("Output JSON Malcontent harus berbentuk object.")
+        raise ValueError("Malcontent JSON output must be an object.")
 
     files_map = payload.get("Files")
     if not files_map:
         return []
     if not isinstance(files_map, dict):
-        raise ValueError("Field 'Files' pada JSON Malcontent harus berbentuk object.")
+        raise ValueError("Malcontent JSON 'Files' field must be an object.")
 
     findings: list[NormalizedFinding] = []
     seen_ids: dict[str, int] = {}
@@ -118,13 +118,13 @@ def parse_malcontent_json(
             finding_id = base_id if occ == 1 else f"{base_id}#{occ}"
 
             title = (
-                f"Indikasi perilaku/kapabilitas berisiko ({behavior_id}): {clean_desc}"
+                f"Risky capability/behavior signal ({behavior_id}): {clean_desc}"
                 if clean_desc
-                else f"Indikasi perilaku/kapabilitas berisiko ({behavior_id})"
+                else f"Risky capability/behavior signal ({behavior_id})"
             )
             description = (
-                "Sinyal kapabilitas/perilaku berkas yang perlu ditinjau konteksnya "
-                "(bukan vonis otomatis malware)."
+                "File capability/behavior signal requiring contextual review "
+                "(not automatic proof of malware)."
             )
             evidence_parts = [f"behavior={behavior_id}"]
             if isinstance(risk_score, int):
@@ -171,7 +171,8 @@ class MalcontentAdapter(ScannerAdapter):
     name = "malcontent"
     binary_name = "mal"
     phase = ExecutionPhase.SCAN
-    ecosystem_requirement = "Opsional (macOS/Linux; perlu biner 'mal')"
+    ecosystem_requirement = "Optional (macOS/Linux; requires 'mal' binary)"
+    description = "File capability and behavioral signal analysis (optional, offline)"
     requires_github_token = False
     version_args = ("--version",)
 
@@ -187,12 +188,13 @@ class MalcontentAdapter(ScannerAdapter):
                 binary_name=self.binary_name,
                 phase=self.phase,
                 ecosystem_requirement=self.ecosystem_requirement,
+                description=self.description,
                 requires_github_token=False,
                 available=False,
                 ready=False,
                 note=(
-                    "Biner opsional 'mal' (malcontent) belum terpasang; lihat README untuk "
-                    "instalasi via Homebrew. Scanner akan ditandai SKIPPED."
+                    "Optional binary 'mal' (malcontent) is not installed; see README for "
+                    "Homebrew installation instructions. Scanner will be marked SKIPPED."
                 ),
             )
         return super().check_availability(settings, runner)
@@ -211,8 +213,8 @@ class MalcontentAdapter(ScannerAdapter):
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
                 reason=(
-                    "Biner opsional 'mal' (malcontent) belum terpasang; lihat README untuk "
-                    "instalasi via Homebrew."
+                    "Optional binary 'mal' (malcontent) is not installed; see README for "
+                    "Homebrew installation instructions."
                 ),
                 started_at=started_at,
             )
@@ -275,7 +277,7 @@ class MalcontentAdapter(ScannerAdapter):
                 )
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason=f"Malcontent gagal ({detail})",
+                    reason=f"Malcontent failed ({detail})",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -290,8 +292,8 @@ class MalcontentAdapter(ScannerAdapter):
                     return self.make_result(
                         status=ScannerStatus.ERROR,
                         reason=(
-                            f"Ukuran laporan JSON Malcontent ({file_size} byte) melebihi batas "
-                            f"{settings.max_report_bytes} byte."
+                            f"Malcontent JSON report ({file_size} bytes) exceeded the "
+                            f"{settings.max_report_bytes}-byte limit."
                         ),
                         binary_path=binary_path,
                         binary_version=version,
@@ -303,7 +305,7 @@ class MalcontentAdapter(ScannerAdapter):
             elif cmd_result.truncated:
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason="Output Malcontent terpotong melebihi batas memori.",
+                    reason="Malcontent output was truncated due to memory limits.",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -318,7 +320,7 @@ class MalcontentAdapter(ScannerAdapter):
             except (json.JSONDecodeError, ValueError) as exc:
                 return self.make_result(
                     status=ScannerStatus.ERROR,
-                    reason=f"Gagal mem-parse output JSON Malcontent: {exc}",
+                    reason=f"Failed to parse Malcontent JSON output: {exc}",
                     binary_path=binary_path,
                     binary_version=version,
                     duration_ms=cmd_result.duration_ms,
@@ -329,9 +331,9 @@ class MalcontentAdapter(ScannerAdapter):
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,
-            reason=f"{len(findings)} sinyal perilaku/kapabilitas berisiko terdeteksi."
+            reason=f"{len(findings)} risky capability/behavior signals detected."
             if findings
-            else "Tidak ada sinyal perilaku berisiko tingkat medium+ terdeteksi.",
+            else "No medium+ risky behavior signals detected.",
             binary_path=binary_path,
             binary_version=version,
             findings=findings,

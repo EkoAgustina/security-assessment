@@ -1,4 +1,4 @@
-"""Integration test FastAPI (TestClient) untuk alur web, ekspor, CSRF, dan Host/Origin."""
+"""FastAPI integration tests (TestClient) for web routes, exports, CSRF, selection & history."""
 
 from __future__ import annotations
 
@@ -9,14 +9,28 @@ from fastapi.testclient import TestClient
 from oss_assess.db import AssessmentStore
 from oss_assess.models import (
     ExecutionPhase,
+    JobStatus,
     NormalizedFinding,
     ParsedRepo,
     RepoProfile,
+    RiskLevel,
+    RiskSummary,
     ScannerRunResult,
     ScannerStatus,
     Severity,
 )
 from oss_assess.scoring import calculate_risk_summary
+
+FORBIDDEN_INDONESIAN_PHRASES = (
+    "Asesmen",
+    "Temuan",
+    "Pemindaian",
+    "Riwayat",
+    "Hapus",
+    "Risiko",
+    "Tidak ada",
+    "Belum lengkap",
+)
 
 
 def _get_csrf(client: TestClient) -> str:
@@ -27,11 +41,20 @@ def _get_csrf(client: TestClient) -> str:
     return token
 
 
-def test_home_renders_status_and_security_headers(client: TestClient) -> None:
+def test_home_renders_english_minimalist_header_and_security_headers(client: TestClient) -> None:
     resp = client.get("/")
     assert resp.status_code == 200
-    assert "Asesmen Keamanan Repositori GitHub" in resp.text
-    assert "Status Ketersediaan Scanner" in resp.text
+    assert '<html lang="en">' in resp.text
+    assert "GitHub Repository Security Assessment" in resp.text
+    assert "Scanner Availability" in resp.text
+    assert "Select Scanners" in resp.text
+    assert "Assessment History" in resp.text
+    # Header must be clean & minimalist without old Indonesian stage/Docker badges
+    assert "Tahap 1" not in resp.text
+    assert "Tanpa Docker" not in resp.text
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in resp.text, f"Found Indonesian phrase {phrase!r} on home page"
+
     assert "Content-Security-Policy" in resp.headers
     assert "default-src 'none'" in resp.headers["Content-Security-Policy"]
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
@@ -39,7 +62,7 @@ def test_home_renders_status_and_security_headers(client: TestClient) -> None:
     assert resp.headers["Referrer-Policy"] == "same-origin"
 
 
-def test_submit_detail_export_and_delete_flow(client: TestClient, test_settings) -> None:
+def test_submit_detail_export_and_delete_flow(client: TestClient) -> None:
     csrf = _get_csrf(client)
     submit = client.post(
         "/assessments",
@@ -47,6 +70,7 @@ def test_submit_detail_export_and_delete_flow(client: TestClient, test_settings)
             "repo_url": "https://github.com/octocat/hello-world",
             "ref": "main",
             "csrf_token": csrf,
+            "scanners": ["gitleaks", "osv-scanner"],
         },
         follow_redirects=False,
     )
@@ -54,21 +78,24 @@ def test_submit_detail_export_and_delete_flow(client: TestClient, test_settings)
     location = submit.headers["location"]
     assessment_id = location.rsplit("/", 1)[-1]
 
-    # Simpan hasil mock ke SQLite untuk menguji detail & ekspor
     store: AssessmentStore = client.app.state.store
+    saved_initial = store.get_assessment(assessment_id)
+    assert saved_initial is not None
+    assert saved_initial["selected_scanners"] == ["osv-scanner", "gitleaks"]
+
     runs = [
         ScannerRunResult(
             scanner_name="gitleaks",
             phase=ExecutionPhase.SCAN,
             status=ScannerStatus.FINDINGS,
-            binary_version="8.20.0",
+            binary_version="8.30.1",
             findings=[
                 NormalizedFinding(
                     finding_id="gl-1",
                     scanner="gitleaks",
                     severity=Severity.HIGH,
                     category="secret-leak",
-                    title="Token bocor",
+                    title="Exposed token",
                     file_path="app.py",
                     line_number=4,
                     evidence="rule=github-pat [REDACTED]",
@@ -78,8 +105,8 @@ def test_submit_detail_export_and_delete_flow(client: TestClient, test_settings)
         ScannerRunResult(
             scanner_name="scorecard",
             phase=ExecutionPhase.FETCH,
-            status=ScannerStatus.SKIPPED,
-            reason="GITHUB_TOKEN belum diset.",
+            status=ScannerStatus.NOT_SELECTED,
+            reason="Not selected by user for this assessment.",
         ),
     ]
     store.save_results(
@@ -91,9 +118,14 @@ def test_submit_detail_export_and_delete_flow(client: TestClient, test_settings)
 
     detail = client.get(f"/assessments/{assessment_id}")
     assert detail.status_code == 200
+    assert '<html lang="en">' in detail.text
     assert "octocat/hello-world" in detail.text
-    assert "Token bocor" in detail.text
-    assert "SKIPPED" in detail.text
+    assert "Exposed token" in detail.text
+    assert "NOT_SELECTED" in detail.text
+    assert "Selected scanners:" in detail.text
+    assert "Tahap 1" not in detail.text
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in detail.text, f"Found Indonesian phrase {phrase!r} on detail page"
 
     api_resp = client.get(f"/api/assessments/{assessment_id}")
     assert api_resp.status_code == 200
@@ -106,8 +138,10 @@ def test_submit_detail_export_and_delete_flow(client: TestClient, test_settings)
 
     md_export = client.get(f"/assessments/{assessment_id}/export/markdown")
     assert md_export.status_code == 200
-    assert "# Laporan Asesmen Keamanan: octocat/hello-world" in md_export.text
-    assert "Token bocor" in md_export.text
+    assert "# Security Assessment Report: octocat/hello-world" in md_export.text
+    assert "Exposed token" in md_export.text
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in md_export.text, f"Found Indonesian phrase {phrase!r} in Markdown"
 
     deleted = client.post(
         f"/assessments/{assessment_id}/delete",
@@ -118,30 +152,139 @@ def test_submit_detail_export_and_delete_flow(client: TestClient, test_settings)
     assert client.get(f"/assessments/{assessment_id}").status_code == 404
 
 
+def test_selective_scanner_validation_rejects_empty_and_unknown(client: TestClient) -> None:
+    csrf = _get_csrf(client)
+
+    empty_resp = client.post(
+        "/assessments",
+        data={
+            "repo_url": "https://github.com/octocat/hello-world",
+            "ref": "v1.0.0",
+            "csrf_token": csrf,
+        },
+    )
+    assert empty_resp.status_code == 400
+    assert "Please select at least one scanner before starting an assessment." in empty_resp.text
+    assert "https://github.com/octocat/hello-world" in empty_resp.text
+    assert "v1.0.0" in empty_resp.text
+
+    unknown_resp = client.post(
+        "/assessments",
+        data={
+            "repo_url": "https://github.com/octocat/hello-world",
+            "csrf_token": csrf,
+            "scanners": ["gitleaks", "unknown-tool"],
+        },
+    )
+    assert unknown_resp.status_code == 400
+    assert "Unknown scanner selected" in unknown_resp.text
+
+
+def test_history_bulk_delete_and_delete_all_skip_active_jobs(client: TestClient) -> None:
+    csrf = _get_csrf(client)
+    store: AssessmentStore = client.app.state.store
+
+    def _make_repo(name: str) -> ParsedRepo:
+        return ParsedRepo(
+            owner="octocat",
+            repo=name,
+            clone_url=f"https://github.com/octocat/{name}.git",
+            display_url=f"https://github.com/octocat/{name}",
+        )
+
+    done_id_1 = store.create_assessment(_make_repo("done-1"))
+    done_id_2 = store.create_assessment(_make_repo("done-2"))
+    failed_id = store.create_assessment(_make_repo("failed-1"))
+    queued_id = store.create_assessment(_make_repo("queued-1"))
+    running_id = store.create_assessment(_make_repo("running-1"))
+
+    sample_runs = [
+        ScannerRunResult(
+            scanner_name="gitleaks",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            findings=[
+                NormalizedFinding(
+                    finding_id="gl-del",
+                    scanner="gitleaks",
+                    severity=Severity.HIGH,
+                    category="secret-leak",
+                    title="secret",
+                )
+            ],
+        )
+    ]
+    for aid in (done_id_1, done_id_2):
+        store.save_results(
+            aid,
+            repo_profile=RepoProfile(),
+            scanner_runs=sample_runs,
+            risk_summary=calculate_risk_summary(sample_runs),
+        )
+    store.update_status(failed_id, status=JobStatus.FAILED, stage="Failed", error_message="err")
+    store.update_status(running_id, status=JobStatus.RUNNING, stage="Running")
+
+    # CSRF enforced on bulk-delete and delete-all
+    bulk_no_csrf = client.post("/assessments/bulk-delete", data={"assessment_ids": [done_id_1]})
+    assert bulk_no_csrf.status_code == 403
+    assert client.post("/assessments/delete-all").status_code == 403
+
+    # Bulk delete: 1 DONE + 1 QUEUED -> deletes 1, skips 1 active
+    bulk_resp = client.post(
+        "/assessments/bulk-delete",
+        data={"csrf_token": csrf, "assessment_ids": [done_id_1, queued_id]},
+        follow_redirects=False,
+    )
+    assert bulk_resp.status_code == 303
+    assert bulk_resp.headers["location"] == "/?deleted=1&skipped=1"
+    assert store.get_assessment(done_id_1) is None
+    assert store.get_assessment(queued_id) is not None
+
+    # Notice banner renders safely from integer query params and ignores arbitrary strings
+    notice_page = client.get("/?deleted=1&skipped=1")
+    assert notice_page.status_code == 200
+    assert "Deleted 1 assessment(s); 1 active assessment(s) skipped." in notice_page.text
+    bad_query_page = client.get("/?deleted=<script>alert(1)</script>&skipped=abc")
+    assert "<script>alert(1)</script>" not in bad_query_page.text
+
+    # Delete all: deletes remaining DONE + FAILED (2), skips QUEUED + RUNNING (2)
+    all_resp = client.post(
+        "/assessments/delete-all",
+        data={"csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert all_resp.status_code == 303
+    assert all_resp.headers["location"] == "/?deleted=2&skipped=2"
+    assert store.get_assessment(done_id_2) is None
+    assert store.get_assessment(failed_id) is None
+    assert store.get_assessment(queued_id) is not None
+    assert store.get_assessment(running_id) is not None
+
+
 def test_csrf_and_host_origin_protections(client: TestClient) -> None:
-    # POST tanpa token CSRF ditolak
     resp_no_csrf = client.post(
         "/assessments",
-        data={"repo_url": "https://github.com/octocat/hello-world"},
+        data={"repo_url": "https://github.com/octocat/hello-world", "scanners": ["gitleaks"]},
     )
     assert resp_no_csrf.status_code == 403
 
     csrf = _get_csrf(client)
-    # Host non-lokal / malformed (DNS rebinding) ditolak
     for bad_host in ("evil.example", "127.0.0.1:badport", "127.0.0.1:80:90"):
         resp_bad_host = client.get("/", headers={"host": bad_host})
         assert resp_bad_host.status_code == 403
 
-    # POST dengan Origin == scheme http + Host (hostname & port persis sama) diizinkan
     resp_valid_origin = client.post(
         "/assessments",
-        data={"repo_url": "https://github.com/octocat/hello-world", "csrf_token": csrf},
+        data={
+            "repo_url": "https://github.com/octocat/hello-world",
+            "csrf_token": csrf,
+            "scanners": ["gitleaks"],
+        },
         headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:8000"},
         follow_redirects=False,
     )
     assert resp_valid_origin.status_code == 303
 
-    # Origin asing, beda port, beda scheme, beda host, null, atau kosong ditolak
     for bad_origin in (
         "http://evil.example",
         "https://evil.example",
@@ -153,11 +296,15 @@ def test_csrf_and_host_origin_protections(client: TestClient) -> None:
     ):
         resp_bad_origin = client.post(
             "/assessments",
-            data={"repo_url": "https://github.com/octocat/hello-world", "csrf_token": csrf},
+            data={
+                "repo_url": "https://github.com/octocat/hello-world",
+                "csrf_token": csrf,
+                "scanners": ["gitleaks"],
+            },
             headers={"host": "127.0.0.1:8000", "origin": bad_origin},
         )
-        assert resp_bad_origin.status_code == 403, f"Origin seharusnya ditolak: {bad_origin!r}"
-        assert resp_bad_origin.text == "Origin tidak diizinkan."
+        assert resp_bad_origin.status_code == 403, f"Origin should be rejected: {bad_origin!r}"
+        assert resp_bad_origin.text == "Origin not allowed."
 
 
 def test_xss_escaping_in_rendered_html(client: TestClient) -> None:
@@ -208,7 +355,11 @@ def test_invalid_url_rejected_via_form(client: TestClient) -> None:
     csrf = _get_csrf(client)
     resp = client.post(
         "/assessments",
-        data={"repo_url": "file:///etc/passwd", "csrf_token": csrf},
+        data={
+            "repo_url": "file:///etc/passwd",
+            "csrf_token": csrf,
+            "scanners": ["gitleaks"],
+        },
     )
     assert resp.status_code == 400
     assert "HTTPS" in resp.text
@@ -246,7 +397,7 @@ def test_detail_page_and_markdown_show_verdict_coverage_and_metadata(
                     scanner="gitleaks",
                     severity=Severity.HIGH,
                     category="secret-leak",
-                    title="Potensi kredensial bocor (generic)",
+                    title="Potential exposed credential (generic)",
                     file_path=".env.example",
                     line_number=5,
                     evidence="rule=generic [REDACTED]",
@@ -285,31 +436,85 @@ def test_detail_page_and_markdown_show_verdict_coverage_and_metadata(
 
     resp = client.get(f"/assessments/{assessment_id}")
     assert resp.status_code == 200
-    assert "Verdict" in resp.text
-    assert "(Parsial)" in resp.text
-    assert "0 = rendah" in resp.text
-    assert "Lihat cara hitung skor" in resp.text
+    assert "Assessment Verdict" in resp.text
+    assert "(Partial)" in resp.text
+    assert "0 = low" in resp.text
+    assert "Scoring Methodology &amp; Standards" in resp.text
     assert "deadbeef1234" in resp.text
-    assert "Kemungkinan placeholder" in resp.text
+    assert "Likely placeholder / fixture" in resp.text
     assert "Confidence: High" in resp.text
-    assert "Fix tersedia" in resp.text
+    assert "Fix available" in resp.text
     assert "Tag: decoded" in resp.text
     assert "CVE-2026-0001" in resp.text
     assert "Pinned-Dependencies" in resp.text
-    assert "Detail teknis" in resp.text
+    assert "Technical details" in resp.text
 
     md = client.get(f"/assessments/{assessment_id}/export/markdown")
     assert md.status_code == 200
     assert "deadbeef1234" in md.text
-    assert "Rincian Check OpenSSF Scorecard" in md.text
-    assert "Kemungkinan placeholder" in md.text
+    assert "OpenSSF Scorecard Check Details" in md.text
+    assert "Likely placeholder / fixture" in md.text
     assert "CVE-2026-0001" in md.text
     assert resp.text.count("deadbeef1234") == 1
 
 
-def test_detail_queued_running_and_failed_views_are_separated(client: TestClient) -> None:
-    from oss_assess.models import JobStatus
+def test_legacy_score_breakdown_rows_render_safely(client: TestClient) -> None:
+    store: AssessmentStore = client.app.state.store
+    assessment_id = store.create_assessment(
+        ParsedRepo(
+            owner="octocat",
+            repo="legacy-breakdown",
+            clone_url="https://github.com/octocat/legacy-breakdown.git",
+            display_url="https://github.com/octocat/legacy-breakdown",
+        )
+    )
+    legacy_summary = RiskSummary(
+        risk_score=20,
+        risk_level=RiskLevel.MEDIUM,
+        verdict_label="Medium Risk",
+        is_partial_score=False,
+        coverage_complete=True,
+        total_findings=10,
+        severity_counts={"CRITICAL": 0, "HIGH": 10, "MEDIUM": 0, "LOW": 0, "INFO": 0},
+        status_counts={"FINDINGS": 1},
+        score_breakdown=[
+            {
+                "severity": "CI hygiene (unpinned/artipacked)",
+                "count": 10,
+                "weight": 2,
+                "points": 20,
+                "cap": 20,
+                "raw_points": 20,
+                "capped": False,
+            }
+        ],
+        summary_note="Legacy breakdown test.",
+    )
+    store.save_results(
+        assessment_id,
+        repo_profile=RepoProfile(),
+        scanner_runs=[
+            ScannerRunResult(
+                scanner_name="zizmor",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+            )
+        ],
+        risk_summary=legacy_summary,
+    )
 
+    html_resp = client.get(f"/assessments/{assessment_id}")
+    assert html_resp.status_code == 200
+    assert "CI hygiene (unpinned/artipacked)" in html_resp.text
+    assert "20</strong> pts" in html_resp.text
+
+    md_resp = client.get(f"/assessments/{assessment_id}/export/markdown")
+    assert md_resp.status_code == 200
+    assert "| Category | Count | Weight | Points |" in md_resp.text
+    assert "CI hygiene (unpinned/artipacked)" in md_resp.text
+
+
+def test_detail_queued_running_and_failed_views_are_separated(client: TestClient) -> None:
     store: AssessmentStore = client.app.state.store
     repo = ParsedRepo(
         owner="octocat",
@@ -317,45 +522,43 @@ def test_detail_queued_running_and_failed_views_are_separated(client: TestClient
         clone_url="https://github.com/octocat/state-views.git",
         display_url="https://github.com/octocat/state-views",
     )
-    assessment_id = store.create_assessment(repo)
+    assessment_id = store.create_assessment(repo, selected_scanners=["gitleaks"])
 
-    # QUEUED view: hanya panel progres, tanpa 0/100, verdict, temuan, atau ekspor
     q_resp = client.get(f"/assessments/{assessment_id}")
     assert q_resp.status_code == 200
     assert "progress-steps" in q_resp.text
+    assert "Selected scanners: 1 of" in q_resp.text
     assert "0/100" not in q_resp.text
-    assert "Verdict" not in q_resp.text
-    assert "Tabel Temuan" not in q_resp.text
-    assert "Ekspor JSON" not in q_resp.text
-    assert "Ekspor Markdown" not in q_resp.text
+    assert "Assessment Verdict" not in q_resp.text
+    assert "Findings Table" not in q_resp.text
+    assert "Export JSON" not in q_resp.text
+    assert "Export Markdown" not in q_resp.text
 
-    # RUNNING view
     store.update_status(
         assessment_id,
         status=JobStatus.RUNNING,
-        stage="Fase scan (offline): menjalankan osv-scanner",
+        stage="Offline scan phase: running osv-scanner",
     )
     r_resp = client.get(f"/assessments/{assessment_id}")
     assert r_resp.status_code == 200
     assert "progress-steps" in r_resp.text
     assert "0/100" not in r_resp.text
-    assert "Ekspor JSON" not in r_resp.text
+    assert "Export JSON" not in r_resp.text
 
-    # FAILED view: tampilkan pesan gagal & Hapus, tanpa 0/100 atau tabel kosong
     store.update_status(
         assessment_id,
         status=JobStatus.FAILED,
-        stage="Gagal mengambil repositori",
-        error_message="git clone gagal (exit=128)",
+        stage="Failed to fetch repository",
+        error_message="git clone failed (exit=128)",
     )
     f_resp = client.get(f"/assessments/{assessment_id}")
     assert f_resp.status_code == 200
-    assert "Pemindaian Gagal" in f_resp.text
-    assert "git clone gagal (exit=128)" in f_resp.text
-    assert "Hapus" in f_resp.text
+    assert "Assessment Failed" in f_resp.text
+    assert "git clone failed (exit=128)" in f_resp.text
+    assert "Delete" in f_resp.text
     assert "0/100" not in f_resp.text
-    assert "Tabel Temuan" not in f_resp.text
-    assert "Ekspor JSON" not in f_resp.text
+    assert "Findings Table" not in f_resp.text
+    assert "Export JSON" not in f_resp.text
 
 
 def test_detail_top_packages_and_antiflood_controls(client: TestClient) -> None:
@@ -374,7 +577,7 @@ def test_detail_top_packages_and_antiflood_controls(client: TestClient) -> None:
             scanner="osv-scanner",
             severity=Severity.HIGH if i % 2 == 0 else Severity.CRITICAL,
             category="dependency-vulnerability",
-            title=f"GHSA-{i} pada vite (2 versi)",
+            title=f"GHSA-{i} in vite (2 versions)",
             metadata={
                 "package_name": "vite",
                 "affected_versions": ["5.4.21", "7.0.6"],
@@ -401,8 +604,8 @@ def test_detail_top_packages_and_antiflood_controls(client: TestClient) -> None:
 
     resp = client.get(f"/assessments/{assessment_id}")
     assert resp.status_code == 200
-    assert "Top Paket Terdampak" in resp.text
+    assert "Top Affected Packages" in resp.text
     assert "CRITICAL + HIGH" in resp.text
-    assert "Kelompokkan per paket" in resp.text
-    assert "Tampilkan 50 lagi" in resp.text
+    assert "Group by package" in resp.text
+    assert "Show 50 more" in resp.text
     assert "5.4.21, 7.0.6" in resp.text

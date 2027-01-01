@@ -94,12 +94,13 @@ def sanitize_reference_url(raw_url: Any) -> str:
 
 
 class ScannerAdapter(ABC):
-    """Interface adapter modular per scanner."""
+    """Modular scanner adapter interface."""
 
     name: str
     binary_name: str
     phase: ExecutionPhase
     ecosystem_requirement: str
+    description: str = ""
     requires_github_token: bool = False
     version_args: Sequence[str] = ("--version",)
 
@@ -115,10 +116,11 @@ class ScannerAdapter(ABC):
                 binary_name=self.binary_name,
                 phase=self.phase,
                 ecosystem_requirement=self.ecosystem_requirement,
+                description=self.description,
                 requires_github_token=self.requires_github_token,
                 available=False,
                 ready=False,
-                note=f"Biner '{self.binary_name}' belum terpasang di PATH.",
+                note=f"Binary '{self.binary_name}' is not installed in PATH or data_dir/bin.",
             )
 
         active_runner = runner or SafeSubprocessRunner(max_output_bytes=settings.max_output_bytes)
@@ -135,12 +137,13 @@ class ScannerAdapter(ABC):
                 binary_name=self.binary_name,
                 phase=self.phase,
                 ecosystem_requirement=self.ecosystem_requirement,
+                description=self.description,
                 requires_github_token=True,
                 available=True,
                 binary_path=binary_path,
                 version=version,
                 ready=False,
-                note="GITHUB_TOKEN belum diset; scanner akan ditandai SKIPPED.",
+                note="GITHUB_TOKEN is not set; scanner will be marked SKIPPED.",
             )
 
         return ScannerAvailability(
@@ -148,18 +151,19 @@ class ScannerAdapter(ABC):
             binary_name=self.binary_name,
             phase=self.phase,
             ecosystem_requirement=self.ecosystem_requirement,
+            description=self.description,
             requires_github_token=self.requires_github_token,
             available=True,
             binary_path=binary_path,
             version=version,
             ready=True,
-            note="Siap digunakan.",
+            note="Ready to run.",
         )
 
     def skip_reason(self, profile: RepoProfile, settings: AppSettings) -> str | None:
-        """Override untuk syarat ekosistem atau prasyarat token."""
+        """Override for ecosystem or token prerequisites."""
         if self.requires_github_token and not settings.github_token:
-            return "GITHUB_TOKEN belum diset."
+            return "GITHUB_TOKEN is not set."
         return None
 
     def make_result(
@@ -198,11 +202,11 @@ class ScannerAdapter(ABC):
         binary_version: str | None,
         started_at: str,
     ) -> ScannerRunResult | None:
-        """Ubah kondisi timeout/not_found/OSError ke status fail-safe yang jujur."""
+        """Convert timeout/not_found/OSError to honest fail-safe scanner statuses."""
         if cmd_result.timed_out:
             return self.make_result(
                 status=ScannerStatus.TIMEOUT,
-                reason=cmd_result.error_message or "Scanner melewati batas timeout.",
+                reason=cmd_result.error_message or "Scanner exceeded execution timeout.",
                 binary_path=binary_path,
                 binary_version=binary_version,
                 duration_ms=cmd_result.duration_ms,
@@ -212,7 +216,7 @@ class ScannerAdapter(ABC):
         if cmd_result.not_found:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason=cmd_result.error_message or f"Biner '{self.binary_name}' tidak ditemukan.",
+                reason=cmd_result.error_message or f"Binary '{self.binary_name}' not found.",
                 binary_path=binary_path,
                 binary_version=binary_version,
                 duration_ms=cmd_result.duration_ms,

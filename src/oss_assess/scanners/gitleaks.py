@@ -77,7 +77,7 @@ def parse_gitleaks_json(
         return []
     payload = json.loads(stripped)
     if not isinstance(payload, list):
-        raise ValueError("Output JSON Gitleaks tidak berbentuk array.")
+        raise ValueError("Gitleaks JSON output must be an array.")
 
     findings: list[NormalizedFinding] = []
     for index, item in enumerate(payload):
@@ -123,7 +123,7 @@ def parse_gitleaks_json(
                 scanner="gitleaks",
                 severity=Severity.HIGH,
                 category="secret-leak",
-                title=f"Potensi kredensial bocor ({rule_id})",
+                title=f"Potential exposed credential ({rule_id})",
                 description=description,
                 file_path=file_path,
                 line_number=line_number,
@@ -138,7 +138,8 @@ class GitleaksAdapter(ScannerAdapter):
     name = "gitleaks"
     binary_name = "gitleaks"
     phase = ExecutionPhase.SCAN
-    ecosystem_requirement = "Semua repositori Git"
+    ecosystem_requirement = "All Git repositories"
+    description = "Redacted secret and credential leak detection across repository history"
     requires_github_token = False
     version_args = ("version",)
 
@@ -155,7 +156,7 @@ class GitleaksAdapter(ScannerAdapter):
         if not binary_path:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="Biner 'gitleaks' belum terpasang di PATH.",
+                reason="Binary 'gitleaks' is not installed in PATH or data_dir/bin.",
                 started_at=started_at,
             )
 
@@ -206,7 +207,7 @@ class GitleaksAdapter(ScannerAdapter):
             )
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"Gitleaks gagal ({detail})",
+                reason=f"Gitleaks failed ({detail})",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -219,7 +220,7 @@ class GitleaksAdapter(ScannerAdapter):
         except (json.JSONDecodeError, ValueError) as exc:
             return self.make_result(
                 status=ScannerStatus.ERROR,
-                reason=f"Gagal mem-parse output JSON Gitleaks: {exc}",
+                reason=f"Failed to parse Gitleaks JSON output: {exc}",
                 binary_path=binary_path,
                 binary_version=version,
                 duration_ms=cmd_result.duration_ms,
@@ -230,9 +231,9 @@ class GitleaksAdapter(ScannerAdapter):
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,
-            reason=f"{len(findings)} potensi secret terdeteksi."
+            reason=f"{len(findings)} potential secrets detected."
             if findings
-            else "Tidak ada secret terdeteksi.",
+            else "No secrets detected.",
             binary_path=binary_path,
             binary_version=version,
             findings=findings,

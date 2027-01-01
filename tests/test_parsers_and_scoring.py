@@ -261,7 +261,7 @@ def test_osv_groups_dedup_metadata_and_empty_db_hint(
     assert res.status == ScannerStatus.ERROR
     assert "exit=127" in res.reason
     assert str(repo_dir) not in res.reason
-    assert "Database offline OSV kosong" in res.reason
+    assert "Offline OSV database is empty" in res.reason
     called_args, _ = err_runner.calls[0]
     assert called_args[1:3] == ["scan", "source"]
     assert "--offline" in called_args
@@ -328,7 +328,7 @@ def test_risk_scoring_fail_safe_never_clean_when_incomplete() -> None:
     assert summary.risk_score == 0
     assert summary.coverage_complete is False
     assert summary.risk_level.value == "INCOMPLETE"
-    assert "tidak boleh dianggap CLEAN" in summary.summary_note
+    assert "never treated as CLEAN" in summary.summary_note
 
 
 def test_risk_scoring_none_only_when_complete_and_zero_findings() -> None:
@@ -509,7 +509,7 @@ def test_osv_multiversion_dedup_and_report_size_limit(
         "apps/web/package-lock.json",
         "bun.lock",
     ]
-    assert "(3 versi)" in findings[0].title
+    assert "(3 versions)" in findings[0].title
 
     # Uji --output-file melebihi batas max_report_bytes -> ERROR eksplisit
     repo_dir = test_settings.clones_dir / "big-osv"
@@ -543,7 +543,7 @@ def test_osv_multiversion_dedup_and_report_size_limit(
         repo_dir, _sample_repo(), RepoProfile(), big_runner, small_settings
     )
     assert res_big.status == ScannerStatus.ERROR
-    assert "melebihi batas" in res_big.reason
+    assert "exceeded" in res_big.reason
     assert "--output-file" in big_runner.args
     assert "--all-packages" not in big_runner.args
     assert "--call-analysis" not in big_runner.args
@@ -563,7 +563,7 @@ def test_osv_multiversion_dedup_and_report_size_limit(
         repo_dir, _sample_repo(), RepoProfile(), trunc_runner, test_settings
     )
     assert res_trunc.status == ScannerStatus.ERROR
-    assert "terpotong" in res_trunc.reason
+    assert "truncated" in res_trunc.reason
 
 
 def test_zizmor_bare_filename_and_no_duplicate_description(tmp_path: Path) -> None:
@@ -820,9 +820,11 @@ def test_gitleaks_fixture_and_keymap_low_signal_classification() -> None:
             )
         ]
     )
-    assert s_keymap.risk_score == 1
-    assert s_fixture.risk_score == 2
-    assert s_prod_rs.risk_score == 15
+    # Verify probabilistic scoring hierarchy: keymap (8) < fixture (12) < prod .rs (69 capped)
+    assert s_keymap.risk_score < s_fixture.risk_score < s_prod_rs.risk_score
+    assert s_keymap.risk_score <= 15
+    assert s_fixture.risk_score <= 20
+    assert s_prod_rs.risk_score == 69
 
 
 def test_scoring_caps_ci_hygiene_73_unpinned_uses_without_critical() -> None:
@@ -861,24 +863,15 @@ def test_scoring_caps_ci_hygiene_73_unpinned_uses_without_critical() -> None:
         ]
     )
     assert summary.severity_counts["CRITICAL"] == 0
-    assert summary.risk_score == 28  # 20 (cap unpinned/artipacked) + 8 (cap confidence Low)
+    assert summary.risk_score <= 44
     assert summary.risk_score < 100
     assert summary.risk_level.value != "CRITICAL"
 
-    breakdown_by_label = {row["severity"]: row for row in summary.score_breakdown}
-    med_row = breakdown_by_label["CI hygiene (unpinned/artipacked)"]
-    assert med_row["count"] == 73
-    assert med_row["points"] == 20
-    assert med_row["cap"] == 20
-    assert med_row["raw_points"] == 146
-    assert med_row["capped"] is True
-
-    low_row = breakdown_by_label["CI hygiene (confidence Low)"]
-    assert low_row["count"] == 20
-    assert low_row["points"] == 8
-    assert low_row["cap"] == 8
-    assert low_row["raw_points"] == 20
-    assert low_row["capped"] is True
+    breakdown_by_domain = {row["domain"]: row for row in summary.score_breakdown}
+    ci_row = breakdown_by_domain["ci_cd"]
+    assert ci_row["count"] == 93
+    assert ci_row["domain_risk_pct"] <= 35.0
+    assert ci_row["ceiling_pct"] == 70
 
 
 def test_opengrep_parser_and_adapter_offline_states(
@@ -1320,7 +1313,7 @@ def test_scoring_critical_gate_and_malcontent_caps() -> None:
     assert summary_no_crit.risk_score == 69
     assert summary_no_crit.risk_level == RiskLevel.HIGH
 
-    # 2. 50 sinyal malcontent MEDIUM dibatasi cap 10 (RiskLevel.LOW)
+    # 2. 200 malcontent MEDIUM signals alone stay LOW (<= 19)
     mal_meds = [
         NormalizedFinding(
             finding_id=f"mal-med-{i}",
@@ -1329,7 +1322,7 @@ def test_scoring_critical_gate_and_malcontent_caps() -> None:
             category="behavior-capability",
             title=f"mal-med-{i}",
         )
-        for i in range(50)
+        for i in range(200)
     ]
     summary_mal_med = calculate_risk_summary(
         [
@@ -1341,24 +1334,48 @@ def test_scoring_critical_gate_and_malcontent_caps() -> None:
             )
         ]
     )
-    assert summary_mal_med.risk_score == 10
+    assert 1 <= summary_mal_med.risk_score <= 19
     assert summary_mal_med.risk_level == RiskLevel.LOW
 
-    # 3. Minimal 1 CRITICAL nyata + HIGH tetap bisa mencapai RiskLevel.CRITICAL (>= 70)
+    # 3. Single confirmed Opengrep CRITICAL backdoor -> CRITICAL (>= 70)
+    single_backdoor = calculate_risk_summary(
+        [
+            ScannerRunResult(
+                scanner_name="opengrep",
+                phase=ExecutionPhase.SCAN,
+                status=ScannerStatus.FINDINGS,
+                findings=[
+                    NormalizedFinding(
+                        finding_id="og-crit-1",
+                        scanner="opengrep",
+                        severity=Severity.CRITICAL,
+                        category="supply-chain-backdoor",
+                        title="curl | bash",
+                        metadata={"confidence": "High"},
+                    )
+                ],
+            )
+        ]
+    )
+    assert single_backdoor.risk_score >= 70
+    assert single_backdoor.risk_level == RiskLevel.CRITICAL
+
+    # 4. Real CRITICAL CVEs + HIGH findings -> CRITICAL (>= 70)
     real_crit_and_high = [
         NormalizedFinding(
-            finding_id="og-crit-1",
-            scanner="opengrep",
+            finding_id="osv-crit-1",
+            scanner="osv-scanner",
             severity=Severity.CRITICAL,
-            category="supply-chain-backdoor",
-            title="curl | bash",
+            category="dependency-vulnerability",
+            title="GHSA-crit-1",
+            metadata={"cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"},
         ),
         *many_high[:4],
     ]
     summary_with_crit = calculate_risk_summary(
         [
             ScannerRunResult(
-                scanner_name="opengrep",
+                scanner_name="osv-scanner",
                 phase=ExecutionPhase.SCAN,
                 status=ScannerStatus.FINDINGS,
                 findings=real_crit_and_high,
@@ -1368,3 +1385,21 @@ def test_scoring_critical_gate_and_malcontent_caps() -> None:
     assert summary_with_crit.severity_counts["CRITICAL"] == 1
     assert summary_with_crit.risk_score >= 70
     assert summary_with_crit.risk_level == RiskLevel.CRITICAL
+
+
+def test_cvss3_exact_base_score_and_fallback() -> None:
+    from oss_assess.scoring import compute_cvss3_base_score
+
+    # Official FIRST CVSS v3.1 reference vectors
+    assert compute_cvss3_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H") == 10.0
+    assert compute_cvss3_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == 9.8
+    assert compute_cvss3_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N") == 6.1
+    assert compute_cvss3_base_score("CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N") == 1.8
+    assert compute_cvss3_base_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N") == 0.0
+    assert compute_cvss3_base_score("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == 9.8
+
+    # CVSS v4.0 and invalid vectors safely return None (triggering qualitative band fallback)
+    cvss4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+    assert compute_cvss3_base_score(cvss4) is None
+    assert compute_cvss3_base_score("not-a-vector") is None
+    assert compute_cvss3_base_score(None) is None

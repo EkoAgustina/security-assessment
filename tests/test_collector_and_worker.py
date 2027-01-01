@@ -360,3 +360,50 @@ def test_worker_pipeline_marks_failed_on_clone_error(
         ScannerRunResult(scanner_name="x", phase=ExecutionPhase.SCAN, status=ScannerStatus.ERROR),
         ScannerRunResult,
     )
+
+
+def test_worker_pipeline_selective_scanners_marks_not_selected_without_running(
+    test_settings: AppSettings, test_store: AssessmentStore
+) -> None:
+    repo = _repo()
+    assessment_id = test_store.create_assessment(repo, selected_scanners=["gitleaks"])
+    executed: list[str] = []
+
+    class TrackingAdapter(FakeAdapter):
+        def run(self, repo_dir, repo, profile, runner, settings):
+            executed.append(self.name)
+            return super().run(repo_dir, repo, profile, runner, settings)
+
+    def fake_clone(_repo_arg, dest_dir: Path, *, settings: AppSettings, runner):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        return dest_dir
+
+    def fake_meta(_repo_arg, _settings):
+        return {"full_name": "octocat/sample"}, "OK", "ok"
+
+    execute_assessment_pipeline(
+        assessment_id,
+        repo,
+        settings=test_settings,
+        store=test_store,
+        scanners=[
+            TrackingAdapter("scorecard", ExecutionPhase.FETCH, ScannerStatus.PASS),
+            TrackingAdapter("gitleaks", ExecutionPhase.SCAN, ScannerStatus.PASS),
+            TrackingAdapter("opengrep", ExecutionPhase.SCAN, ScannerStatus.PASS),
+        ],
+        selected_scanners=["gitleaks"],
+        cloner=fake_clone,
+        metadata_fetcher=fake_meta,
+    )
+
+    assert executed == ["gitleaks"]
+    saved = test_store.get_assessment(assessment_id)
+    assert saved is not None
+    assert saved["status"] == JobStatus.DONE.value
+    assert saved["coverage_complete"] is False
+    assert saved["is_partial_score"] is True
+    by_name = {r["scanner_name"]: r for r in saved["scanner_runs"]}
+    assert by_name["gitleaks"]["status"] == ScannerStatus.PASS.value
+    assert by_name["scorecard"]["status"] == ScannerStatus.NOT_SELECTED.value
+    assert by_name["opengrep"]["status"] == ScannerStatus.NOT_SELECTED.value
+    assert "NOT_SELECTED" in saved["summary_note"]

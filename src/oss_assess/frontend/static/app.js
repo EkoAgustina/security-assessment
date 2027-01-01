@@ -14,15 +14,25 @@
     "finalize"
   ];
 
+  var SCANNER_STEPS = {
+    scorecard: true,
+    "osv-scanner": true,
+    gitleaks: true,
+    zizmor: true,
+    actionlint: true,
+    opengrep: true,
+    malcontent: true
+  };
+
   function detectStepIndex(stageText) {
     var text = (stageText || "").toLowerCase();
-    if (!text || text.indexOf("antrean") !== -1) {
+    if (!text || text.indexOf("queued") !== -1) {
       return -1;
     }
-    if (text.indexOf("mengambil repositori") !== -1 || text.indexOf("clone") !== -1) {
+    if (text.indexOf("cloning") !== -1 || text.indexOf("clone") !== -1) {
       return 0;
     }
-    if (text.indexOf("deteksi") !== -1 || text.indexOf("ekosistem") !== -1) {
+    if (text.indexOf("inspect") !== -1 || text.indexOf("ecosystem") !== -1) {
       return 1;
     }
     for (var i = 2; i < STEP_ORDER.length - 1; i += 1) {
@@ -30,13 +40,28 @@
         return i;
       }
     }
-    if (text.indexOf("selesai") !== -1 || text.indexOf("finalisasi") !== -1) {
+    if (text.indexOf("completed") !== -1 || text.indexOf("finaliz") !== -1) {
       return STEP_ORDER.length - 1;
     }
     return 0;
   }
 
-  function updateChecklist(stageText) {
+  function parseSelectedScanners(root) {
+    var raw = root ? root.getAttribute("data-selected-scanners") || "" : "";
+    var map = {};
+    if (!raw.trim()) {
+      return null;
+    }
+    raw.split(",").forEach(function (name) {
+      var trimmed = name.trim();
+      if (trimmed) {
+        map[trimmed] = true;
+      }
+    });
+    return map;
+  }
+
+  function updateChecklist(stageText, selectedMap) {
     var list = document.getElementById("progress-steps");
     if (!list) {
       return;
@@ -44,7 +69,12 @@
     var activeIdx = detectStepIndex(stageText);
     var items = list.querySelectorAll("li[data-step]");
     for (var i = 0; i < items.length; i += 1) {
+      var stepName = items[i].getAttribute("data-step") || "";
       items[i].className = "";
+      if (selectedMap && SCANNER_STEPS[stepName] && !selectedMap[stepName]) {
+        items[i].className = "step-unselected";
+        continue;
+      }
       if (i < activeIdx) {
         items[i].className = "step-done";
       } else if (i === activeIdx) {
@@ -64,6 +94,7 @@
       return;
     }
 
+    var selectedMap = parseSelectedScanners(root);
     var badge = document.getElementById("job-status-badge");
     var stageText = document.getElementById("job-stage-text");
     var elapsedEl = document.getElementById("job-elapsed");
@@ -78,11 +109,11 @@
         return;
       }
       var secs = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-      elapsedEl.textContent = "Durasi berjalan: " + secs + " dtk";
+      elapsedEl.textContent = "Elapsed: " + secs + "s";
     }
 
     updateElapsed();
-    updateChecklist(stageText ? stageText.textContent : "");
+    updateChecklist(stageText ? stageText.textContent : "", selectedMap);
     var elapsedTimer = window.setInterval(updateElapsed, 1000);
 
     function poll() {
@@ -107,7 +138,7 @@
           }
           if (stageText && typeof data.stage === "string") {
             stageText.textContent = data.stage;
-            updateChecklist(data.stage);
+            updateChecklist(data.stage, selectedMap);
           }
           if (data.status === "DONE" || data.status === "FAILED") {
             window.clearInterval(elapsedTimer);
@@ -124,6 +155,179 @@
     window.setTimeout(poll, 1500);
   }
 
+  function initScannerSelector() {
+    var form = document.getElementById("assessment-form");
+    var boxes = Array.prototype.slice.call(document.querySelectorAll(".scanner-checkbox"));
+    if (!form || !boxes.length) {
+      return;
+    }
+
+    var btnReady = document.getElementById("btn-select-ready");
+    var btnAll = document.getElementById("btn-select-all");
+    var btnClear = document.getElementById("btn-clear-scanners");
+    var errorBanner = document.getElementById("scanner-validation-error");
+
+    function clearError() {
+      if (errorBanner) {
+        errorBanner.textContent = "";
+        errorBanner.hidden = true;
+      }
+    }
+
+    if (btnReady) {
+      btnReady.addEventListener("click", function () {
+        boxes.forEach(function (box) {
+          box.checked = box.getAttribute("data-ready") === "true";
+        });
+        clearError();
+      });
+    }
+    if (btnAll) {
+      btnAll.addEventListener("click", function () {
+        boxes.forEach(function (box) {
+          box.checked = true;
+        });
+        clearError();
+      });
+    }
+    if (btnClear) {
+      btnClear.addEventListener("click", function () {
+        boxes.forEach(function (box) {
+          box.checked = false;
+        });
+      });
+    }
+
+    boxes.forEach(function (box) {
+      box.addEventListener("change", clearError);
+    });
+
+    form.addEventListener("submit", function (event) {
+      var anyChecked = boxes.some(function (box) {
+        return box.checked;
+      });
+      if (!anyChecked) {
+        event.preventDefault();
+        if (errorBanner) {
+          errorBanner.textContent =
+            "Please select at least one scanner before starting an assessment.";
+          errorBanner.hidden = false;
+        }
+      }
+    });
+  }
+
+  function initConfirmDialogAndHistory() {
+    var dialog = document.getElementById("confirm-dialog");
+    var titleEl = document.getElementById("confirm-dialog-title");
+    var messageEl = document.getElementById("confirm-dialog-message");
+    var cancelBtn = document.getElementById("confirm-dialog-cancel");
+    var submitBtn = document.getElementById("confirm-dialog-submit");
+    var pendingForm = null;
+
+    function openConfirm(form, title, message) {
+      if (!dialog || typeof dialog.showModal !== "function") {
+        form.submit();
+        return;
+      }
+      pendingForm = form;
+      if (titleEl) {
+        titleEl.textContent = title || "Confirm Action";
+      }
+      if (messageEl) {
+        messageEl.textContent = message || "Are you sure you want to continue?";
+      }
+      dialog.showModal();
+    }
+
+    if (cancelBtn && dialog) {
+      cancelBtn.addEventListener("click", function () {
+        pendingForm = null;
+        dialog.close();
+      });
+    }
+
+    if (submitBtn && dialog) {
+      submitBtn.addEventListener("click", function () {
+        var formToSubmit = pendingForm;
+        pendingForm = null;
+        dialog.close();
+        if (formToSubmit) {
+          formToSubmit.submit();
+        }
+      });
+    }
+
+    var confirmForms = Array.prototype.slice.call(document.querySelectorAll(".confirmable-form"));
+    confirmForms.forEach(function (form) {
+      form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        var title = form.getAttribute("data-confirm-title") || "Confirm Delete";
+        var msg = form.getAttribute("data-confirm-message") || "Permanently delete this item?";
+        openConfirm(form, title, msg);
+      });
+    });
+
+    var selectAllBox = document.getElementById("select-all-history");
+    var rowBoxes = Array.prototype.slice.call(document.querySelectorAll(".history-checkbox"));
+    var bulkBtn = document.getElementById("btn-delete-selected");
+    var bulkForm = document.getElementById("bulk-delete-form");
+
+    if (!rowBoxes.length || !bulkBtn || !bulkForm) {
+      return;
+    }
+
+    function enabledRowBoxes() {
+      return rowBoxes.filter(function (box) {
+        return !box.disabled;
+      });
+    }
+
+    function syncBulkState() {
+      var enabled = enabledRowBoxes();
+      var checkedCount = enabled.filter(function (box) {
+        return box.checked;
+      }).length;
+      bulkBtn.disabled = checkedCount === 0;
+      bulkBtn.textContent = "Delete Selected (" + checkedCount + ")";
+      if (selectAllBox) {
+        selectAllBox.checked = enabled.length > 0 && checkedCount === enabled.length;
+        selectAllBox.indeterminate = checkedCount > 0 && checkedCount < enabled.length;
+      }
+    }
+
+    if (selectAllBox) {
+      selectAllBox.addEventListener("change", function () {
+        var targetState = Boolean(selectAllBox.checked);
+        enabledRowBoxes().forEach(function (box) {
+          box.checked = targetState;
+        });
+        syncBulkState();
+      });
+    }
+
+    rowBoxes.forEach(function (box) {
+      box.addEventListener("change", syncBulkState);
+    });
+
+    bulkForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var checkedCount = enabledRowBoxes().filter(function (box) {
+        return box.checked;
+      }).length;
+      if (checkedCount === 0) {
+        return;
+      }
+      openConfirm(
+        bulkForm,
+        "Delete Selected Assessments",
+        "Permanently delete " + checkedCount + " selected assessment(s) from local history?"
+      );
+    });
+
+    syncBulkState();
+  }
+
   function buildGroupedView(visibleRows, container) {
     while (container.firstChild) {
       container.removeChild(container.firstChild);
@@ -132,7 +336,7 @@
     var order = [];
 
     visibleRows.forEach(function (row) {
-      var pkg = row.getAttribute("data-package") || row.getAttribute("data-scanner") || "lainnya";
+      var pkg = row.getAttribute("data-package") || row.getAttribute("data-scanner") || "other";
       if (!groups[pkg]) {
         groups[pkg] = [];
         order.push(pkg);
@@ -143,7 +347,7 @@
     if (!order.length) {
       var empty = document.createElement("p");
       empty.className = "muted";
-      empty.textContent = "Tidak ada temuan yang cocok dengan filter.";
+      empty.textContent = "No findings match the current filter.";
       container.appendChild(empty);
       return;
     }
@@ -156,7 +360,7 @@
       details.open = true;
 
       var summary = document.createElement("summary");
-      summary.textContent = pkg + " (" + groups[pkg].length + " temuan)";
+      summary.textContent = pkg + " (" + groups[pkg].length + " finding(s))";
       details.appendChild(summary);
 
       var list = document.createElement("ul");
@@ -253,7 +457,12 @@
         }
         buildGroupedView(matched, groupedContainer);
         if (countEl) {
-          countEl.textContent = "Menampilkan " + matched.length + " dari " + rows.length + " temuan (dikelompokkan per paket).";
+          countEl.textContent =
+            "Showing " +
+            matched.length +
+            " of " +
+            rows.length +
+            " findings (grouped by package).";
         }
         return;
       }
@@ -271,7 +480,8 @@
       if (showMoreBtn) {
         if (matched.length > pageLimit) {
           showMoreBtn.hidden = false;
-          showMoreBtn.textContent = "Tampilkan 50 lagi (" + (matched.length - pageLimit) + " tersisa)";
+          showMoreBtn.textContent =
+            "Show 50 more (" + (matched.length - pageLimit) + " remaining)";
         } else {
           showMoreBtn.hidden = true;
         }
@@ -279,7 +489,13 @@
 
       if (countEl) {
         countEl.textContent =
-          "Menampilkan " + displayed + " dari " + matched.length + " temuan cocok (total " + rows.length + ").";
+          "Showing " +
+          displayed +
+          " of " +
+          matched.length +
+          " matching findings (" +
+          rows.length +
+          " total).";
       }
     }
 
@@ -349,6 +565,8 @@
     applyFilter();
   }
 
+  initScannerSelector();
+  initConfirmDialogAndHistory();
   initPolling();
   initFiltersAndPagination();
 })();
