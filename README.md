@@ -133,3 +133,7 @@ See `.env.example`. Default application data directories (isolated outside `Desk
 - **Windows:** `%LOCALAPPDATA%\oss-security-assessment` (fallback `AppData\Local\oss-security-assessment` under the user's home directory)
 
 Verified scanner binaries are stored in the `bin/` subdirectory inside the data directory. Override the data directory via `OSS_ASSESS_DATA_DIR`, the default Policy Gate profile via `OSS_ASSESS_DEFAULT_POLICY` (`standard`, `strict`, or `advisory`), and the maximum JSON report size via `OSS_ASSESS_MAX_REPORT_BYTES` (default `32 MiB`).
+
+## License
+
+[MIT LICENSE](LICENSE)
