@@ -1,4 +1,4 @@
-"""Unit test lintas OS untuk bootstrap biner scanner dan scripts/setup.py (tanpa jaringan)."""
+"""Cross-platform offline unit tests for binary bootstrapper and scripts/setup.py."""
 
 from __future__ import annotations
 
@@ -302,7 +302,7 @@ def test_install_raw_targz_zip_idempotent_and_hash_mismatch(tmp_path: Path) -> N
     )
     assert (bin_dir / "actionlint.exe").read_bytes() == al_payload
 
-    # 4. Hash mismatch -> gagal dan temp file bersih
+    # 4. Hash mismatch -> fails and cleans up temporary files
     bad_asset = bootstrap.ToolAsset(
         tool="scorecard",
         version="v5.7.0",
@@ -312,7 +312,7 @@ def test_install_raw_targz_zip_idempotent_and_hash_mismatch(tmp_path: Path) -> N
         archive_format="tar.gz",
         target_name="scorecard",
     )
-    with pytest.raises(bootstrap.BootstrapError, match="SHA-256 tidak cocok"):
+    with pytest.raises(bootstrap.BootstrapError, match="SHA-256 mismatch"):
         bootstrap.install_tool_asset(
             bad_asset, bin_dir, os_name="darwin", downloader=fake_tar_download
         )
@@ -515,9 +515,9 @@ def test_opengrep_zip_companion_files_missing_dll_and_cumulative_limit(tmp_path:
         )
     assert [p for p in clean_dir.iterdir() if p.name.startswith(".opengrep.")] == []
 
-    # Batas kumulatif max_binary_bytes dilanggar -> error & temp file bersih
+    # Exceeding cumulative max_binary_bytes -> error and clean temporary files
     limit_dir = tmp_path / "bin-limit"
-    with pytest.raises(bootstrap.BootstrapError, match="melebihi batas"):
+    with pytest.raises(bootstrap.BootstrapError, match="exceeds limit"):
         bootstrap.install_tool_asset(
             asset,
             limit_dir,
@@ -756,9 +756,49 @@ def test_bootstrap_installs_osv_scanner_before_seeding_osv_db(
         "install:osv-scanner",
         "install:gitleaks",
         "install:actionlint",
-        "seed:npm,crates.io",
+        "seed:npm,crates.io,PyPI,Go",
     ]
-    assert res["osv_db"] == "seeded (npm, crates.io)"
+    assert res["osv_db"] == "seeded (npm, crates.io, PyPI, Go)"
+
+
+def test_missing_osv_ecosystems_preserves_canonical_casing_and_seeds_all_four(
+    tmp_path: Path,
+) -> None:
+    from oss_assess import osv_db
+
+    osv_db_dir = tmp_path / "osv-db"
+    assert bootstrap._missing_osv_ecosystems(
+        osv_db_dir, ("npm", "crates.io", "pypi", "go"), force=False
+    ) == ["npm", "crates.io", "PyPI", "Go"]
+
+    # Create canonical folders for npm and PyPI only -> crates.io and Go remain missing
+    for eco in ("npm", "PyPI"):
+        zip_path = osv_db_dir / "osv-scalibr" / eco / "all.zip"
+        zip_path.parent.mkdir(parents=True, exist_ok=True)
+        zip_path.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+    assert bootstrap._missing_osv_ecosystems(
+        osv_db_dir, bootstrap.DEFAULT_OSV_ECOSYSTEMS, force=False
+    ) == ["crates.io", "Go"]
+
+    # Force mode always requests all canonical ecosystems
+    assert bootstrap._missing_osv_ecosystems(
+        osv_db_dir, ("npm", "crates.io", "pypi", "go"), force=True
+    ) == ["npm", "crates.io", "PyPI", "Go"]
+
+    # Verify synthetic seed lockfiles written for all 4 ecosystems
+    seed_dir = tmp_path / "seed-files"
+    seed_dir.mkdir()
+    unverified = osv_db.write_seed_lockfiles(seed_dir, ("npm", "crates.io", "PyPI", "Go"))
+    assert unverified == []
+    assert (seed_dir / "package-lock.json").is_file()
+    assert (seed_dir / "Cargo.lock").is_file()
+    assert (seed_dir / "requirements.txt").read_text(encoding="utf-8") == (
+        "osv-seed-placeholder==0.0.0\n"
+    )
+    go_mod_text = (seed_dir / "go.mod").read_text(encoding="utf-8")
+    assert "module example.com/osv-seed-placeholder" in go_mod_text
+    assert "require example.com/osv-seed-dep v0.0.0" in go_mod_text
 
 
 def test_scripts_setup_uses_shell_false_and_ordered_commands(tmp_path: Path) -> None:
@@ -816,12 +856,12 @@ def test_scripts_setup_uses_shell_false_and_ordered_commands(tmp_path: Path) -> 
     assert Path(win_recorded[1][0]).parts[-3:] == (".venv", "Scripts", "python.exe")
     assert win_recorded[3][-1] == "--dry-run"
 
-    # Cek Python < 3.11 ditolak sebelum menjalankan subprocess
+    # Verify Python < 3.11 is rejected before running any subprocess
     rc_old = setup_mod.run_setup(
         [],
         repo_root=tmp_path,
         platform_name="linux",
         version_info=(3, 10, 12),
-        runner=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("tidak boleh dipanggil")),
+        runner=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not be called")),
     )
     assert rc_old == 1

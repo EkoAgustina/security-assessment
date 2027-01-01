@@ -1,6 +1,6 @@
-"""Helper CLI terpisah untuk mengunduh database offline OSV-Scanner (tanpa GITHUB_TOKEN).
+"""Standalone CLI helper to download offline OSV-Scanner databases (without GITHUB_TOKEN).
 
-Terverifikasi pada osv-scanner 2.8.1 untuk ekosistem npm dan crates.io:
+Verified with osv-scanner 2.8.1 for npm, crates.io, PyPI, and Go:
 `osv-scanner scan source --offline --download-offline-databases --no-resolve -- <dir>`
 """
 
@@ -46,36 +46,58 @@ version = "0.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 """
 
-VERIFIED_ECOSYSTEMS = frozenset({"npm", "crates.io"})
+PYPI_SEED_LOCKFILE = "osv-seed-placeholder==0.0.0\n"
 
-UNVERIFIED_SEEDS: dict[str, tuple[str, str]] = {
-    "pypi": ("requirements.txt", "osv-seed-placeholder==0.0.0\n"),
-    "go": ("go.mod", "module example.com/osv-seed-placeholder\n\ngo 1.22\n"),
+GO_SEED_LOCKFILE = (
+    "module example.com/osv-seed-placeholder\n\n"
+    "go 1.22\n\n"
+    "require example.com/osv-seed-dep v0.0.0\n"
+)
+
+DEFAULT_OSV_ECOSYSTEMS: tuple[str, ...] = ("npm", "crates.io", "PyPI", "Go")
+_CANONICAL_ECOSYSTEM_MAP: dict[str, str] = {
+    eco.lower(): eco for eco in DEFAULT_OSV_ECOSYSTEMS
 }
+VERIFIED_ECOSYSTEMS = frozenset(_CANONICAL_ECOSYSTEM_MAP.keys())
+
+
+def canonicalize_ecosystem(name: str) -> str:
+    """Normalize known OSV ecosystem names to their canonical directory casing."""
+    stripped = (name or "").strip()
+    if not stripped:
+        return ""
+    return _CANONICAL_ECOSYSTEM_MAP.get(stripped.lower(), stripped)
 
 
 def write_seed_lockfiles(seed_dir: Path, ecosystems: Sequence[str]) -> list[str]:
-    """Tulis lockfile seed sintetis minimal; kembalikan daftar ekosistem belum terverifikasi."""
+    """Write minimal synthetic seed lockfiles; return any unverified ecosystems."""
     unverified: list[str] = []
-    normalized = [eco.strip().lower() for eco in ecosystems if eco.strip()]
-    if not normalized:
-        normalized = ["npm"]
+    canonical_list = [canonicalize_ecosystem(eco) for eco in ecosystems if eco and eco.strip()]
+    if not canonical_list:
+        canonical_list = list(DEFAULT_OSV_ECOSYSTEMS)
 
-    for eco in normalized:
-        if eco == "npm":
+    for eco in canonical_list:
+        lower = eco.lower()
+        if lower == "npm":
             (seed_dir / "package-lock.json").write_text(
                 json.dumps(NPM_SEED_LOCKFILE, indent=2),
                 encoding="utf-8",
             )
-        elif eco == "crates.io":
+        elif lower == "crates.io":
             (seed_dir / "Cargo.lock").write_text(
                 CARGO_SEED_LOCKFILE,
                 encoding="utf-8",
             )
-        elif eco in UNVERIFIED_SEEDS:
-            filename, content = UNVERIFIED_SEEDS[eco]
-            (seed_dir / filename).write_text(content, encoding="utf-8")
-            unverified.append(eco)
+        elif lower == "pypi":
+            (seed_dir / "requirements.txt").write_text(
+                PYPI_SEED_LOCKFILE,
+                encoding="utf-8",
+            )
+        elif lower == "go":
+            (seed_dir / "go.mod").write_text(
+                GO_SEED_LOCKFILE,
+                encoding="utf-8",
+            )
         else:
             unverified.append(eco)
     return unverified
@@ -85,10 +107,10 @@ def download_offline_databases(
     settings: AppSettings,
     runner: SafeSubprocessRunner | None = None,
     *,
-    ecosystems: Sequence[str] = ("npm",),
+    ecosystems: Sequence[str] = DEFAULT_OSV_ECOSYSTEMS,
     target_dir: Path | None = None,
 ) -> CommandResult:
-    """Langkah FETCH terpisah untuk memperbarui DB offline OSV tanpa GITHUB_TOKEN."""
+    """Separate FETCH step to refresh offline OSV databases without GITHUB_TOKEN."""
     settings.ensure_dirs()
     db_dir = target_dir.expanduser().resolve() if target_dir is not None else settings.osv_db_dir
     db_dir.mkdir(parents=True, exist_ok=True)
@@ -102,11 +124,11 @@ def download_offline_databases(
             stderr="",
             duration_ms=0,
             not_found=True,
-            error_message="Biner 'osv-scanner' belum terpasang di PATH.",
+            error_message="Binary 'osv-scanner' is not installed in PATH or data_dir/bin.",
         )
 
     active_runner = runner or SafeSubprocessRunner(max_output_bytes=settings.max_output_bytes)
-    # GITHUB_TOKEN sengaja TIDAK diteruskan ke proses download DB offline OSV
+    # Intentionally omit GITHUB_TOKEN when downloading offline OSV databases
     clean_env = sanitize_env(
         cache_dir=settings.cache_dir,
         osv_db_dir=db_dir,
@@ -134,27 +156,33 @@ def download_offline_databases(
 
 
 def _cli_main(argv: Sequence[str] | None = None) -> int:
+    default_csv = ",".join(DEFAULT_OSV_ECOSYSTEMS)
     parser = argparse.ArgumentParser(
-        description="Unduh database offline OSV-Scanner tanpa GITHUB_TOKEN."
+        description="Download offline OSV-Scanner databases without GITHUB_TOKEN."
     )
     parser.add_argument(
         "--ecosystems",
-        default="npm",
-        help="Daftar ekosistem dipisah koma (terverifikasi: npm, crates.io; default: npm).",
+        default=default_csv,
+        help=(
+            "Comma-separated list of ecosystems "
+            f"(verified: {', '.join(DEFAULT_OSV_ECOSYSTEMS)}; default: {default_csv})."
+        ),
     )
     parser.add_argument(
         "--target-dir",
         type=Path,
         default=None,
-        help="Direktori cache database offline target (default: settings.osv_db_dir).",
+        help="Target offline database cache directory (default: settings.osv_db_dir).",
     )
     parsed = parser.parse_args(argv)
-    ecosystems = [item.strip() for item in parsed.ecosystems.split(",") if item.strip()]
+    ecosystems = [
+        canonicalize_ecosystem(item) for item in parsed.ecosystems.split(",") if item.strip()
+    ]
     for eco in ecosystems:
         if eco.lower() not in VERIFIED_ECOSYSTEMS:
             print(
-                f"Catatan: seed untuk ekosistem '{eco}' masih perlu diverifikasi manual "
-                "dengan osv-scanner 2.8.1.",
+                f"Note: synthetic seed for ecosystem '{eco}' is not built in and "
+                "requires manual verification with osv-scanner.",
                 file=sys.stderr,
             )
 
@@ -170,7 +198,7 @@ def _cli_main(argv: Sequence[str] | None = None) -> int:
     if result.returncode != 0:
         print(result.stderr or result.stdout, file=sys.stderr)
         return result.returncode or 1
-    print("Database offline OSV-Scanner berhasil diperbarui.")
+    print("Offline OSV-Scanner databases updated successfully.")
     return 0
 
 

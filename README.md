@@ -84,15 +84,15 @@ To install OpenSSF Scorecard later:
 > Platform note: Full end-to-end execution has been verified on macOS; Linux and Windows code paths are verified via cross-platform unit tests.
 
 ## Updating Offline OSV-Scanner Databases
-Initial offline database seeding (`npm` and `crates.io`) runs automatically during `scripts/setup.py` (unless `--skip-osv-db` is passed). To refresh databases manually later (separate fetch phase, without `GITHUB_TOKEN`):
+Initial offline database seeding (`npm`, `crates.io`, `PyPI`, and `Go`) runs automatically during `scripts/setup.py` (unless `--skip-osv-db` is passed). To refresh databases manually later (separate fetch phase, without `GITHUB_TOKEN`):
 ```bash
 # macOS / Linux
-.venv/bin/python -m oss_assess.osv_db --ecosystems npm,crates.io
+.venv/bin/python -m oss_assess.osv_db --ecosystems npm,crates.io,PyPI,Go
 
 # Windows
-.venv\Scripts\python.exe -m oss_assess.osv_db --ecosystems npm,crates.io
+.venv\Scripts\python.exe -m oss_assess.osv_db --ecosystems npm,crates.io,PyPI,Go
 ```
-> Verified synthetic seed lockfiles on `osv-scanner 2.8.1`: **`npm`** (`package-lock.json` `lockfileVersion: 3`) and **`crates.io`** (`Cargo.lock` `version = 3`). Other ecosystems (e.g., `PyPI`, `Go`) require manual verification.
+> Built-in synthetic seed lockfiles for `osv-scanner 2.8.1`: **`npm`** (`package-lock.json` `lockfileVersion: 3`), **`crates.io`** (`Cargo.lock` `version = 3`), **`PyPI`** (`requirements.txt`), and **`Go`** (`go.mod` with a `require` entry).
 
 ## Testing
 ```bash

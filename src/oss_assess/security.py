@@ -1,4 +1,4 @@
-"""Kontrol keamanan inti untuk aplikasi web dan eksekusi lokal."""
+"""Core security controls for the local web application and native scanner execution."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from oss_assess.models import ParsedRepo
 
 
 def get_safe_default_path() -> str:
-    """Kembalikan PATH default minimal yang aman untuk OS saat ini."""
+    """Return a minimal safe default PATH for the current operating system."""
     if sys.platform == "win32":
         raw_root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or ""
         system_root = raw_root.strip() or r"C:\Windows"
@@ -50,7 +50,7 @@ CSP_HEADER_VALUE = (
 
 
 class SecurityError(ValueError):
-    """Dilempar ketika validasi keamanan gagal."""
+    """Raised when a security validation check fails."""
 
 
 def _has_control_chars(value: str) -> bool:
@@ -163,7 +163,7 @@ def sanitize_env(
     osv_db_dir: Path | None = None,
     is_git_command: bool = False,
 ) -> dict[str, str]:
-    """Bangun environment minimal berbasis allowlist tanpa kredensial host."""
+    """Build a minimal allowlisted environment stripped of host credentials."""
     source = os.environ if base_env is None else base_env
     resolved_cache = str(cache_dir.resolve())
     path_value = source.get("PATH") or get_safe_default_path()
@@ -202,7 +202,7 @@ def sanitize_env(
 
     if extra:
         for key, value in extra.items():
-            # Jangan pernah mengizinkan penyuntikan kredensial diam-diam lewat extra
+            # Never allow covert credential injection through extra env vars
             upper_key = key.upper()
             if "TOKEN" in upper_key or "SECRET" in upper_key or "PASSWORD" in upper_key:
                 continue
@@ -214,7 +214,7 @@ def sanitize_env(
 
 
 def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
-    """Samarkan nilai rahasia dan pola token GitHub sebelum disimpan atau ditampilkan."""
+    """Redact secret values and GitHub token patterns before storing or rendering."""
     redacted = text
     for secret in extra_secrets:
         if secret and len(secret) >= 6:
@@ -225,7 +225,7 @@ def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
 
 
 def parse_local_host_header(host_header: str | None) -> tuple[str, int] | None:
-    """Parse dan validasi ketat header Host (hanya 127.0.0.1/localhost + port valid)."""
+    """Parse and strictly validate Host header (127.0.0.1/localhost + valid port only)."""
     if not host_header:
         return None
     if _has_control_chars(host_header):
@@ -258,7 +258,7 @@ def parse_local_host_header(host_header: str | None) -> tuple[str, int] | None:
 
 
 def is_allowed_host_header(host_header: str | None) -> bool:
-    """Pastikan header Host hanya mengarah ke 127.0.0.1 atau localhost dengan port valid."""
+    """Ensure Host header points strictly to 127.0.0.1 or localhost with a valid port."""
     return parse_local_host_header(host_header) is not None
 
 
@@ -268,7 +268,7 @@ def is_allowed_origin_header(
     *,
     allow_path: bool = False,
 ) -> bool:
-    """Cocokkan Origin/Referer secara ketat (scheme http + hostname + port == Host)."""
+    """Strictly match Origin/Referer (http scheme + hostname + port == Host)."""
     if origin_header is None:
         return True
     if _has_control_chars(origin_header):
@@ -312,13 +312,13 @@ def verify_csrf_token(cookie_token: str | None, submitted_token: str | None) -> 
 
 
 def security_headers() -> dict[str, str]:
-    """Header keamanan HTTP standar untuk semua respons."""
+    """Standard HTTP security headers applied to all responses."""
     return {
         "Content-Security-Policy": CSP_HEADER_VALUE,
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
-        # Gunakan same-origin (bukan no-referrer) agar browser tidak mengirim Origin: null
-        # pada form POST lokal sekaligus tetap tidak membocorkan referrer ke situs eksternal.
+        # Use same-origin (not no-referrer) so browsers do not send Origin: null
+        # on local POST forms while still preventing external referrer leakage.
         "Referrer-Policy": "same-origin",
         "Cache-Control": "no-store",
     }

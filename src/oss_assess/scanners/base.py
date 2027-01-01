@@ -1,4 +1,4 @@
-"""Kontrak dasar adapter scanner Tahap 1."""
+"""Base contract and shared utilities for modular scanner adapters."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from oss_assess.subprocess_runner import CommandResult, SafeSubprocessRunner, re
 
 
 def redact_clone_path(text: str, clone_dir: Path | None) -> str:
-    """Samarkan path direktori clone lokal menjadi <repo> agar tidak bocor ke UI/log."""
+    """Replace local clone directory paths with <repo> to prevent host path leakage."""
     cleaned = text
     if clone_dir is not None:
         for candidate in (str(clone_dir.resolve()), str(clone_dir)):
@@ -41,7 +41,7 @@ def sanitize_error_tail(
     returncode: int | None,
     max_chars: int = 400,
 ) -> str:
-    """Format pesan error ringkas dengan exit code dan ekor stderr yang disensor."""
+    """Format a concise error message with exit code and redacted stderr tail."""
     raw = (stderr or "").strip() or (stdout or "").strip()
     if not raw:
         return f"exit={returncode}"
@@ -52,14 +52,14 @@ def sanitize_error_tail(
 
 
 def relativize_repo_path(raw_path: str, repo_dir: Path | None) -> str:
-    """Ubah path absolut di dalam repo hasil clone menjadi path relatif yang rapi."""
+    """Convert an absolute path inside the cloned repository into a clean relative path."""
     value = (raw_path or "").strip()
     if not value:
         return ""
     if repo_dir is not None:
         resolved_repo = repo_dir.resolve()
         prefixes = [str(resolved_repo), str(repo_dir)]
-        # Tangani perbedaan symlink macOS (/var/... vs /private/var/...)
+        # Normalize macOS symlink aliases between /var and /private/var
         for base in list(prefixes):
             if base.startswith("/private/var/"):
                 prefixes.append(base[len("/private") :])
@@ -81,7 +81,7 @@ def relativize_repo_path(raw_path: str, repo_dir: Path | None) -> str:
 
 
 def sanitize_reference_url(raw_url: Any) -> str:
-    """Izinkan hanya URL referensi https:// yang aman untuk tautan HTML."""
+    """Allow only safe https:// reference URLs for HTML rendering."""
     if not isinstance(raw_url, str):
         return ""
     url = raw_url.strip()
@@ -243,4 +243,4 @@ class ScannerAdapter(ABC):
         runner: SafeSubprocessRunner,
         settings: AppSettings,
     ) -> ScannerRunResult:
-        """Jalankan pemindaian dan kembalikan hasil yang telah dinormalisasi."""
+        """Execute the scanner and return normalized results."""

@@ -166,7 +166,7 @@ def test_osv_seed_crates_io_and_npm_verified_without_token(
 
     seed_dir = tmp_path / "seeds"
     seed_dir.mkdir()
-    unverified = osv_db.write_seed_lockfiles(seed_dir, ["npm", "crates.io"])
+    unverified = osv_db.write_seed_lockfiles(seed_dir, ["npm", "crates.io", "PyPI", "Go"])
     assert unverified == []
     assert (seed_dir / "package-lock.json").exists()
 
@@ -178,8 +178,15 @@ def test_osv_seed_crates_io_and_npm_verified_without_token(
     assert 'version = "0.0.0"' in cargo_text
     assert 'source = "registry+https://github.com/rust-lang/crates.io-index"' in cargo_text
 
-    unverified_other = osv_db.write_seed_lockfiles(seed_dir, ["pypi"])
-    assert unverified_other == ["pypi"]
+    assert (seed_dir / "requirements.txt").read_text(encoding="utf-8") == (
+        "osv-seed-placeholder==0.0.0\n"
+    )
+    assert "require example.com/osv-seed-dep v0.0.0" in (seed_dir / "go.mod").read_text(
+        encoding="utf-8"
+    )
+
+    unverified_other = osv_db.write_seed_lockfiles(seed_dir, ["maven"])
+    assert unverified_other == ["maven"]
 
     settings = AppSettings(
         data_dir=tmp_path / "app-data",
@@ -202,15 +209,22 @@ def test_osv_seed_crates_io_and_npm_verified_without_token(
 
     runner = MultiSeedRunner()
     monkeypatch.setattr("oss_assess.osv_db.resolve_binary", lambda _name: "/usr/bin/osv-scanner")
-    osv_db.download_offline_databases(settings, runner, ecosystems=("npm", "crates.io"))
+    osv_db.download_offline_databases(
+        settings, runner, ecosystems=("npm", "crates.io", "PyPI", "Go")
+    )
     args, env = runner.calls[0]
     assert "--offline" in args
     assert "--download-offline-databases" in args
     assert "--no-resolve" in args
     assert "GITHUB_TOKEN" not in env
-    assert seen_files and {"package-lock.json", "Cargo.lock"}.issubset(seen_files[0])
+    assert seen_files and {
+        "package-lock.json",
+        "Cargo.lock",
+        "requirements.txt",
+        "go.mod",
+    }.issubset(seen_files[0])
 
-    # CLI tidak mencetak peringatan belum terverifikasi untuk npm,crates.io
+    # CLI prints no unverified warning for npm, crates.io, PyPI, Go
     monkeypatch.setattr(
         "oss_assess.osv_db.download_offline_databases",
         lambda _s, ecosystems=(), target_dir=None: CommandResult(
@@ -218,10 +232,10 @@ def test_osv_seed_crates_io_and_npm_verified_without_token(
         ),
     )
     monkeypatch.setenv("OSS_ASSESS_DATA_DIR", str(tmp_path / "cli-data"))
-    rc = osv_db._cli_main(["--ecosystems", "npm,crates.io"])
+    rc = osv_db._cli_main(["--ecosystems", "npm,crates.io,PyPI,Go"])
     captured = capsys.readouterr()
     assert rc == 0
-    assert "masih perlu diverifikasi" not in captured.err
+    assert "requires manual verification" not in captured.err
 
 
 def test_scorecard_receives_token_only_when_allowed_while_osv_uses_offline(
