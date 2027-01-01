@@ -70,6 +70,9 @@ def _extract_path_from_key(key_obj: Any) -> str:
         if isinstance(local_obj, str) and local_obj.strip():
             return local_obj.strip()
         if isinstance(local_obj, dict):
+            verbatim = str(local_obj.get("verbatim_path") or "").strip()
+            if verbatim:
+                return verbatim
             given = str(local_obj.get("given_path") or "").strip()
             prefix = str(local_obj.get("prefix") or "").strip()
             if given:
@@ -79,8 +82,11 @@ def _extract_path_from_key(key_obj: Any) -> str:
             path_val = str(local_obj.get("path") or "").strip()
             if path_val:
                 return path_val
-    given_direct = str(key_obj.get("given_path") or "").strip()
-    return given_direct
+    for direct_key in ("verbatim_path", "given_path", "path"):
+        val = str(key_obj.get(direct_key) or "").strip()
+        if val:
+            return val
+    return ""
 
 
 def _extract_zizmor_file_path(

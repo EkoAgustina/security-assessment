@@ -9,6 +9,8 @@
     "gitleaks",
     "zizmor",
     "actionlint",
+    "opengrep",
+    "malcontent",
     "finalize"
   ];
 
@@ -214,6 +216,9 @@
       if (activeQuickFilter === "deps") {
         return rowScanner === "osv-scanner";
       }
+      if (activeQuickFilter === "code") {
+        return rowScanner === "opengrep" || rowScanner === "malcontent";
+      }
       return true;
     }
 
@@ -287,7 +292,8 @@
         if (
           (activeQuickFilter === "secrets" ||
             activeQuickFilter === "ci" ||
-            activeQuickFilter === "deps") &&
+            activeQuickFilter === "deps" ||
+            activeQuickFilter === "code") &&
           scannerSelect
         ) {
           scannerSelect.value = "";
@@ -313,7 +319,8 @@
         if (
           activeQuickFilter === "secrets" ||
           activeQuickFilter === "ci" ||
-          activeQuickFilter === "deps"
+          activeQuickFilter === "deps" ||
+          activeQuickFilter === "code"
         ) {
           activeQuickFilter = "all";
           syncQuickChipStyles();

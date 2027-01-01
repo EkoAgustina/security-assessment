@@ -1,0 +1,51 @@
+rules:
+  - id: obfuscated-python-exec-decode
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Terdeteksi eval/exec terhadap payload terenkode atau terkompresi
+      (base64/zlib/marshal/hex), pola umum pada kode terobfuskasi atau backdoor.
+    pattern-either:
+      - pattern: exec(base64.b64decode(...), ...)
+      - pattern: eval(base64.b64decode(...), ...)
+      - pattern: exec(zlib.decompress(...), ...)
+      - pattern: eval(zlib.decompress(...), ...)
+      - pattern: exec(marshal.loads(...), ...)
+      - pattern: eval(marshal.loads(...), ...)
+      - pattern: exec(bytes.fromhex(...), ...)
+      - pattern: eval(bytes.fromhex(...), ...)
+      - pattern: exec(codecs.decode(...), ...)
+      - pattern: eval(codecs.decode(...), ...)
+    metadata:
+      category: obfuscated-execution
+      confidence: HIGH
+
+  - id: obfuscated-js-eval-base64
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Terdeteksi eval atau Function dinamis terhadap payload terdekode base64
+      (atob / Buffer.from), pola umum pada backdoor atau payload terobfuskasi.
+    pattern-either:
+      - pattern: eval(atob(...))
+      - pattern: eval(Buffer.from($X, "base64").toString(...))
+      - pattern: new Function(atob(...))
+      - pattern: new Function(Buffer.from($X, "base64").toString(...))
+      - pattern: Function(atob(...))
+      - pattern: Function(Buffer.from($X, "base64").toString(...))
+    metadata:
+      category: obfuscated-execution
+      confidence: HIGH
+
+  - id: obfuscated-js-dynamic-function
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Konstruktor Function dinamis dengan argumen non-konstan atau gabungan string
+      perlu ditinjau untuk memastikan tidak mengeksekusi payload terobfuskasi.
+    pattern-either:
+      - pattern: new Function($A + $B)
+      - pattern: Function($A + $B)
+    metadata:
+      category: obfuscated-execution
+      confidence: MEDIUM

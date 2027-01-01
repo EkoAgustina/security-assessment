@@ -203,6 +203,66 @@ def test_summary_and_detail_show_low_signal_keymap_and_cap(client: TestClient) -
     assert "dari 30" in resp.text
 
 
+def test_summary_and_detail_include_opengrep_and_malcontent(client: TestClient) -> None:
+    store: AssessmentStore = client.app.state.store
+    assessment_id = store.create_assessment(
+        ParsedRepo(
+            owner="octocat",
+            repo="stage2a-demo",
+            clone_url="https://github.com/octocat/stage2a-demo.git",
+            display_url="https://github.com/octocat/stage2a-demo",
+        )
+    )
+    runs = [
+        ScannerRunResult(
+            scanner_name="opengrep",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            findings=[
+                NormalizedFinding(
+                    finding_id="opengrep:supply-chain-curl-pipe-shell:install.sh:4",
+                    scanner="opengrep",
+                    severity=Severity.CRITICAL,
+                    category="supply-chain-backdoor",
+                    title="Pola kode berisiko (supply-chain-curl-pipe-shell)",
+                    file_path="install.sh",
+                    line_number=4,
+                    metadata={"rule_id": "supply-chain-curl-pipe-shell", "confidence": "High"},
+                )
+            ],
+        ),
+        ScannerRunResult(
+            scanner_name="malcontent",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            findings=[
+                NormalizedFinding(
+                    finding_id="malcontent:net/download:tool.sh",
+                    scanner="malcontent",
+                    severity=Severity.HIGH,
+                    category="behavior-capability",
+                    title="Indikasi perilaku/kapabilitas berisiko (net/download)",
+                    file_path="tool.sh",
+                    metadata={"risk_score": 3, "file_sha256": "deadbeef"},
+                )
+            ],
+        ),
+    ]
+    store.save_results(
+        assessment_id,
+        repo_profile=RepoProfile(),
+        scanner_runs=runs,
+        risk_summary=calculate_risk_summary(runs),
+    )
+
+    resp = client.get(f"/assessments/{assessment_id}")
+    assert resp.status_code == 200
+    assert "Pola kode mencurigakan" in resp.text
+    assert "Indikasi kapabilitas/perilaku berkas" in resp.text
+    assert "Kode &amp; Perilaku (2)" in resp.text
+    assert "Risk Score:" in resp.text
+
+
 def test_summary_incomplete_never_claims_clean_and_lists_limitations() -> None:
     assessment = {
         "owner": "octocat",

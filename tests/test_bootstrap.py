@@ -101,7 +101,7 @@ def test_detect_platform_rejects_unsupported(plat: str, arch: str) -> None:
 
 
 def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
-    expected_platforms = {
+    expected_all_platforms = {
         ("darwin", "amd64"),
         ("darwin", "arm64"),
         ("linux", "amd64"),
@@ -109,13 +109,42 @@ def test_release_catalog_has_valid_sha256_and_github_https_urls() -> None:
         ("windows", "amd64"),
         ("windows", "arm64"),
     }
-    assert set(bootstrap.RELEASE_CATALOG) == {"osv-scanner", "gitleaks", "actionlint", "scorecard"}
+    expected_opengrep_platforms = expected_all_platforms - {("windows", "arm64")}
+
+    assert bootstrap.MAX_DOWNLOAD_BYTES == 250 * 1024 * 1024
+    assert bootstrap.MAX_BINARY_BYTES == 250 * 1024 * 1024
+    assert bootstrap.DOWNLOAD_TIMEOUT_SECONDS == 300
+    assert set(bootstrap.RELEASE_CATALOG) == {
+        "osv-scanner",
+        "gitleaks",
+        "actionlint",
+        "opengrep",
+        "scorecard",
+    }
+
+    total_entries = 0
     for tool_name, platform_map in bootstrap.RELEASE_CATALOG.items():
-        assert set(platform_map) == expected_platforms, f"Platform tidak lengkap untuk {tool_name}"
+        expected = (
+            expected_opengrep_platforms if tool_name == "opengrep" else expected_all_platforms
+        )
+        assert set(platform_map) == expected, f"Platform tidak lengkap untuk {tool_name}"
         for asset in platform_map.values():
+            total_entries += 1
             assert HEX_64_RE.fullmatch(asset.sha256), f"SHA-256 tidak valid: {asset.asset_name}"
             assert asset.url.startswith("https://github.com/"), f"URL tidak valid: {asset.url}"
             assert bootstrap.validate_download_url(asset.url) == asset.url
+
+    assert total_entries == 29
+    win_og = bootstrap.RELEASE_CATALOG["opengrep"][("windows", "amd64")]
+    assert win_og.target_name == "opengrep.exe"
+    assert win_og.companion_files == (
+        "libgcc_s_seh-1.dll",
+        "libgmp-10.dll",
+        "libpcre2-8-0.dll",
+        "libstdc++-6.dll",
+        "libwinpthread-1.dll",
+        "libzstd-1.dll",
+    )
 
 
 @pytest.mark.parametrize(
@@ -382,7 +411,112 @@ def test_bootstrap_dry_run_creates_no_files_and_calls_no_network(tmp_path: Path)
         osv_db_downloader=fail_if_called,
     )
     assert not data_dir.exists()
-    assert set(result["tools"]) == {"osv-scanner", "gitleaks", "actionlint"}
+    assert set(result["tools"]) == {"osv-scanner", "gitleaks", "actionlint", "opengrep"}
+
+
+def test_opengrep_zip_companion_files_missing_dll_and_cumulative_limit(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    dlls = (
+        "libgcc_s_seh-1.dll",
+        "libgmp-10.dll",
+        "libpcre2-8-0.dll",
+        "libstdc++-6.dll",
+        "libwinpthread-1.dll",
+        "libzstd-1.dll",
+    )
+    entries = [("opengrep/opengrep.exe", b"MZ-opengrep-exe", 0o100755)] + [
+        (f"opengrep/{dll}", f"dll-{dll}".encode(), 0o100644) for dll in dlls
+    ]
+    zip_bytes = _make_zip_bytes(entries)
+    asset = bootstrap.ToolAsset(
+        tool="opengrep",
+        version="v2.3.0",
+        repo="opengrep/opengrep",
+        asset_name="opengrep_windows_x86.zip",
+        sha256=_sha256_bytes(zip_bytes),
+        archive_format="zip",
+        target_name="opengrep.exe",
+        companion_files=dlls,
+    )
+
+    def fake_dl(_url: str, dest: Path) -> str:
+        dest.write_bytes(zip_bytes)
+        return _sha256_bytes(zip_bytes)
+
+    assert (
+        bootstrap.install_tool_asset(asset, bin_dir, os_name="windows", downloader=fake_dl)
+        == "installed"
+    )
+    assert (bin_dir / "opengrep.exe").read_bytes() == b"MZ-opengrep-exe"
+    for dll in dlls:
+        assert (bin_dir / dll).read_bytes() == f"dll-{dll}".encode()
+
+    # Idempoten saat seluruh companion_files ada
+    assert (
+        bootstrap.install_tool_asset(asset, bin_dir, os_name="windows", downloader=fake_dl)
+        == "skipped"
+    )
+
+    # Jika 1 DLL hilang, tidak lagi dianggap terpasang
+    (bin_dir / "libzstd-1.dll").unlink()
+    assert (
+        bootstrap.install_tool_asset(asset, bin_dir, os_name="windows", downloader=fake_dl)
+        == "installed"
+    )
+    assert (bin_dir / "libzstd-1.dll").is_file()
+
+    # Arsip dengan 1 DLL hilang -> error & tidak ada temp file tersisa
+    incomplete_zip = _make_zip_bytes(entries[:-1])
+    bad_asset = bootstrap.ToolAsset(
+        tool="opengrep",
+        version="v2.3.0",
+        repo="opengrep/opengrep",
+        asset_name="incomplete.zip",
+        sha256=_sha256_bytes(incomplete_zip),
+        archive_format="zip",
+        target_name="opengrep.exe",
+        companion_files=dlls,
+    )
+    clean_dir = tmp_path / "bin-missing"
+    with pytest.raises(bootstrap.BootstrapError, match="libzstd-1.dll"):
+        bootstrap.install_tool_asset(
+            bad_asset,
+            clean_dir,
+            os_name="windows",
+            downloader=lambda _u, d: (d.write_bytes(incomplete_zip), _sha256_bytes(incomplete_zip))[
+                1
+            ],
+        )
+    assert [p for p in clean_dir.iterdir() if p.name.startswith(".opengrep.")] == []
+
+    # Batas kumulatif max_binary_bytes dilanggar -> error & temp file bersih
+    limit_dir = tmp_path / "bin-limit"
+    with pytest.raises(bootstrap.BootstrapError, match="melebihi batas"):
+        bootstrap.install_tool_asset(
+            asset,
+            limit_dir,
+            os_name="windows",
+            downloader=fake_dl,
+            max_binary_bytes=32,
+        )
+    assert [p for p in limit_dir.iterdir() if p.name.startswith(".opengrep.")] == []
+
+
+def test_bootstrap_windows_arm64_skips_missing_opengrep(tmp_path: Path, capsys) -> None:
+    assets = bootstrap.select_assets("windows", "arm64", with_scorecard=False)
+    assert [a.tool for a in assets] == ["osv-scanner", "gitleaks", "actionlint"]
+
+    settings = AppSettings(data_dir=tmp_path / "win-arm64", start_worker=False)
+    res = bootstrap.run_bootstrap(
+        settings=settings,
+        dry_run=True,
+        platform_name="win32",
+        machine="ARM64",
+    )
+    captured = capsys.readouterr()
+    assert res["tools"]["opengrep"] == "unavailable"
+    assert "opengrep" in captured.out
+    assert "windows/arm64" in captured.out
 
 
 def test_bootstrap_installs_osv_scanner_before_seeding_osv_db(

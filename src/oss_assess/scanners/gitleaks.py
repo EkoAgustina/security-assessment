@@ -63,7 +63,7 @@ def _is_low_signal_keymap(
     parts = normalized.split("/")
     basename = parts[-1]
     stem = basename[:-5]
-    if any(part in KEYMAP_KEYWORDS for part in parts[:-1]):
+    if any(keyword in part for part in parts[:-1] for keyword in KEYMAP_KEYWORDS):
         return True
     return any(keyword in stem for keyword in KEYMAP_KEYWORDS)
 

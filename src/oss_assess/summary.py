@@ -47,6 +47,8 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
     osv_findings = [f for f in findings if f.get("scanner") == "osv-scanner"]
     secret_findings = [f for f in findings if f.get("scanner") == "gitleaks"]
     ci_findings = [f for f in findings if f.get("scanner") in {"zizmor", "actionlint"}]
+    sast_findings = [f for f in findings if f.get("scanner") == "opengrep"]
+    behavior_findings = [f for f in findings if f.get("scanner") == "malcontent"]
     scorecard_run = next((r for r in runs if r.get("scanner_name") == "scorecard"), None)
 
     placeholder_secrets = [
@@ -181,6 +183,25 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
             f"alur kerja otomatis repositori{fix_ci_text}"
         )
 
+    if sast_findings:
+        high_sast = sum(
+            1
+            for f in sast_findings
+            if str(f.get("severity") or "").upper() in {"CRITICAL", "HIGH"}
+        )
+        highlights.append(
+            f"Pola kode mencurigakan: ditemukan {len(sast_findings)} lokasi dari aturan lokal "
+            f"({high_sast} berisiko tinggi/kritis) yang perlu dicek apakah perilaku sah atau "
+            "potensi backdoor."
+        )
+
+    if behavior_findings:
+        highlights.append(
+            f"Indikasi kapabilitas/perilaku berkas: ditemukan {len(behavior_findings)} sinyal "
+            "perilaku berisiko sedang hingga tinggi (indikasi kapabilitas untuk ditinjau, "
+            "bukan vonis otomatis program berbahaya / malware)."
+        )
+
     if scorecard_run is not None:
         sc_status = str(scorecard_run.get("status") or "").upper()
         sc_details = scorecard_run.get("details") or {}
@@ -202,6 +223,16 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
         next_steps.append(
             "Periksa dugaan kunci rahasia non-contoh terlebih dahulu; jika masih aktif, "
             "segera ganti atau cabut aksesnya."
+        )
+    serious_code_signals = [
+        f
+        for f in (*sast_findings, *behavior_findings)
+        if str(f.get("severity") or "").upper() in {"CRITICAL", "HIGH"}
+    ]
+    if serious_code_signals and len(next_steps) < 2:
+        next_steps.append(
+            "Tinjau baris kode atau berkas yang ditandai berpola/berperilaku berisiko "
+            "sebelum menjalankan proyek ini."
         )
     if osv_findings and osv_with_fix > 0 and len(next_steps) < 2:
         top_names = ", ".join(_clean_text(name, 40) for name, _ in top_osv_pkgs[:3])

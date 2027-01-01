@@ -57,10 +57,26 @@ def relativize_repo_path(raw_path: str, repo_dir: Path | None) -> str:
     if not value:
         return ""
     if repo_dir is not None:
-        for prefix in (str(repo_dir.resolve()), str(repo_dir)):
+        resolved_repo = repo_dir.resolve()
+        prefixes = [str(resolved_repo), str(repo_dir)]
+        # Tangani perbedaan symlink macOS (/var/... vs /private/var/...)
+        for base in list(prefixes):
+            if base.startswith("/private/var/"):
+                prefixes.append(base[len("/private") :])
+            elif base.startswith("/var/"):
+                prefixes.append("/private" + base)
+        for prefix in dict.fromkeys(prefixes):
             if prefix and value.startswith(prefix):
-                rel = value[len(prefix) :].lstrip("/\\")
-                return rel or value
+                rest = value[len(prefix) :]
+                if not rest or rest[0] in ("/", "\\"):
+                    rel = rest.lstrip("/\\")
+                    return rel or value
+        candidate = Path(value)
+        if candidate.is_absolute():
+            try:
+                return candidate.resolve().relative_to(resolved_repo).as_posix()
+            except (OSError, ValueError):
+                pass
     return value
 
 

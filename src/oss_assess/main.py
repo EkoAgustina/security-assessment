@@ -76,6 +76,7 @@ def _compute_category_counts(findings: list[dict[str, Any]]) -> dict[str, int]:
         "secrets": sum(1 for f in findings if f.get("scanner") == "gitleaks"),
         "ci": sum(1 for f in findings if f.get("scanner") in {"zizmor", "actionlint"}),
         "deps": sum(1 for f in findings if f.get("scanner") == "osv-scanner"),
+        "code": sum(1 for f in findings if f.get("scanner") in {"opengrep", "malcontent"}),
     }
 
 

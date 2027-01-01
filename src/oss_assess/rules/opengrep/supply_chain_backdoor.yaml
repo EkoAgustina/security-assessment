@@ -1,0 +1,48 @@
+rules:
+  - id: supply-chain-curl-pipe-shell
+    languages: [bash]
+    severity: ERROR
+    message: >-
+      Terdeteksi pola download-and-execute (curl/wget dipipakan langsung ke shell).
+      Periksa apakah perintah ini merupakan backdoor atau skrip instalasi berisiko.
+    pattern-regex: '(?i)\b(?:curl|wget)\b[^\n|;&`]{1,240}\|\s*(?:sudo\s+)?(?:ba|z|da|k|a)?sh\b'
+    metadata:
+      category: supply-chain-backdoor
+      confidence: HIGH
+
+  - id: supply-chain-python-shell-download-exec
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Eksekusi shell Python dengan indikasi pengunduhan atau dekode perintah
+      (curl/wget/URL/base64) berisiko tinggi sebagai backdoor rantai pasok.
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$FUNC($CMD, ..., shell=True, ...)
+          - pattern: os.system($CMD)
+          - pattern: os.popen($CMD, ...)
+      - metavariable-regex:
+          metavariable: $CMD
+          regex: '(?is).*(?:curl\s|wget\s|https?://|base64\s+-d|bash\s+-c|sh\s+-c).*'
+    metadata:
+      category: supply-chain-backdoor
+      confidence: HIGH
+
+  - id: supply-chain-js-shell-download-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Eksekusi shell JS/TS dengan indikasi pengunduhan atau dekode perintah
+      (curl/wget/URL/base64) berisiko tinggi sebagai backdoor rantai pasok.
+    patterns:
+      - pattern-either:
+          - pattern: child_process.exec($CMD, ...)
+          - pattern: child_process.execSync($CMD, ...)
+          - pattern: exec($CMD, ...)
+          - pattern: execSync($CMD, ...)
+      - metavariable-regex:
+          metavariable: $CMD
+          regex: '(?is).*(?:curl\s|wget\s|https?://|base64\s+-d|powershell|bash\s+-c|sh\s+-c).*'
+    metadata:
+      category: supply-chain-backdoor
+      confidence: HIGH

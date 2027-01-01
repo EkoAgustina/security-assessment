@@ -49,6 +49,8 @@
           <li data-step="gitleaks">Gitleaks</li>
           <li data-step="zizmor">zizmor</li>
           <li data-step="actionlint">actionlint</li>
+          <li data-step="opengrep">Opengrep (SAST rule lokal)</li>
+          <li data-step="malcontent">Malcontent (analisis perilaku opsional)</li>
           <li data-step="finalize">Finalisasi &amp; hitung skor risiko</li>
         </ul>
       </div>
@@ -332,6 +334,9 @@
       <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="deps">
         Komponen Usang ({{ category_counts.get('deps', 0) }})
       </button>
+      <button type="button" class="btn btn-secondary btn-sm quick-chip" data-quick-filter="code">
+        Kode &amp; Perilaku ({{ category_counts.get('code', 0) }})
+      </button>
     </div>
     {% endif %}
 
@@ -402,11 +407,17 @@
                 {% if f.description and not f.title.endswith(f.description) %}<div class="muted">{{ f.description }}</div>{% endif %}
                 {% if f.evidence %}<div class="evidence">{{ f.evidence }}</div>{% endif %}
 
-                {% if meta.get('aliases') or meta.get('affected_versions') or meta.get('source_paths') or meta.get('cvss_score') is not none or meta.get('cvss_vector') or meta.get('entropy') is not none or meta.get('commit_date') or meta.get('fingerprint') or meta.get('feature') or meta.get('reference_url') or meta.get('column') is not none or meta.get('kind') %}
+                {% if meta.get('aliases') or meta.get('affected_versions') or meta.get('source_paths') or meta.get('cvss_score') is not none or meta.get('cvss_vector') or meta.get('entropy') is not none or meta.get('commit_date') or meta.get('fingerprint') or meta.get('feature') or meta.get('reference_url') or meta.get('column') is not none or meta.get('kind') or meta.get('risk_score') is not none or meta.get('file_sha256') %}
                 <details class="inline-details">
                   <summary>Detail teknis</summary>
                   <div class="details-body">
                     <ul class="compact-list">
+                      {% if meta.get('risk_score') is not none %}
+                      <li><strong>Risk Score:</strong> <code>{{ meta.get('risk_score') }}</code></li>
+                      {% endif %}
+                      {% if meta.get('file_sha256') %}
+                      <li><strong>File SHA-256:</strong> <code>{{ meta.get('file_sha256') }}</code></li>
+                      {% endif %}
                       {% if meta.get('affected_versions') %}
                       <li><strong>Versi terdampak:</strong> <code>{{ meta.get('affected_versions')|join(', ') }}</code></li>
                       {% endif %}

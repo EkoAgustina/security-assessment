@@ -1,18 +1,22 @@
-# OSS Security Assessment (Local Native Web UI) — Tahap 1
+# OSS Security Assessment (Local Native Web UI) — Tahap 1 & 2A
 
-Aplikasi web lokal (*on-demand*, lintas OS macOS / Linux / Windows, tanpa Docker, tanpa Homebrew, Rp 0) untuk menjalankan asesmen keamanan statis pada repositori GitHub melalui browser di `http://127.0.0.1:8000`.
+Aplikasi web lokal (*on-demand*, lintas OS macOS / Linux / Windows, tanpa Docker, Rp 0) untuk menjalankan asesmen keamanan statis dan analisis perilaku/SAST 100% *offline* pada repositori GitHub melalui browser di `http://127.0.0.1:8000`.
 
-## Cakupan Tahap 1
+## Cakupan Aktif (Tahap 1 & 2A)
 1. Repository Collector (`git clone` aman tanpa hooks/submodule)
 2. OpenSSF Scorecard (opsional via `--with-scorecard`; dilewati/SKIPPED bila biner atau `GITHUB_TOKEN` tidak tersedia)
 3. OSV-Scanner (`scan source --offline`; pembaruan database dipisah ke langkah *fetch* tersendiri)
 4. Gitleaks (mode `--redact` pada repositori lokal)
 5. `zizmor` & `actionlint` (adaptif: hanya bila ada `.github/workflows`)
-6. Risk Scoring, SQLite lokal, tampilan HTML Jinja2, dan ekspor JSON/Markdown
+6. Opengrep SAST (`v2.3.0`, 100% *offline* menggunakan rule pack YAML lokal di `src/oss_assess/rules/opengrep/` untuk deteksi backdoor rantai pasok, eksekusi terobfuskasi, dan eksfiltrasi kredensial)
+7. Malcontent (opsional, biner `mal`; analisis kapabilitas/perilaku berkas 100% *offline* di macOS/Linux; otomatis `SKIPPED` bila belum terpasang atau di Windows)
+8. Risk Scoring, SQLite lokal, tampilan HTML Jinja2, dan ekspor JSON/Markdown
 
-**Pembagian dependensi scanner (tanpa Homebrew & tanpa Docker):**
+**Pembagian dependensi scanner (tanpa Docker):**
 - `zizmor==1.34.0` dipasang melalui PyPI lewat `requirements.lock.txt` ke dalam `.venv`.
-- `osv-scanner` (`v2.8.1`), `gitleaks` (`v8.30.1`), `actionlint` (`v1.7.12`), serta opsional `scorecard` (`v5.7.0`) diunduh otomatis dari GitHub Releases resmi dan diverifikasi checksum SHA-256 oleh `bootstrap.py` ke `data_dir/bin/`.
+- `osv-scanner` (`v2.8.1`), `gitleaks` (`v8.30.1`), `actionlint` (`v1.7.12`), `opengrep` (`v2.3.0`), serta opsional `scorecard` (`v5.7.0`) diunduh otomatis dari GitHub Releases resmi dan diverifikasi checksum SHA-256 oleh `bootstrap.py` ke `data_dir/bin/` tanpa Homebrew.
+  > Catatan `opengrep`: rilis resmi `v2.3.0` belum menyediakan aset `windows/arm64`; pada platform tersebut `bootstrap.py` akan melewati `opengrep` dengan catatan informatif dan scanner berstatus `SKIPPED`.
+- `malcontent` (biner `mal`) **bersifat opsional** dan tidak ikut diunduh oleh `bootstrap.py`. Di macOS/Linux dapat dipasang mandiri lewat formula inti Homebrew resmi (`brew install malcontent`); bila tidak dipasang (atau di Windows), aplikasi tetap berjalan normal dengan status `SKIPPED`.
 
 ## Struktur Folder Utama
 ```text
@@ -30,7 +34,8 @@ src/oss_assess/
 ├── report.py                # Ekspor JSON & Markdown
 ├── db.py                    # SQLite lokal + migrasi kolom aman
 ├── worker.py                # Antrean lokal non-blocking
-├── scanners/                # Adapter scanner Tahap 1
+├── scanners/                # Adapter scanner (Tahap 1 + Opengrep & Malcontent Tahap 2A)
+├── rules/opengrep/          # Rule pack YAML lokal 100% offline untuk Opengrep
 └── frontend/
     ├── templates/           # Template HTML Jinja2 (autoescape aktif)
     └── static/              # CSS polos lokal & vanilla JS minimal

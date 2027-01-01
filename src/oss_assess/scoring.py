@@ -24,8 +24,17 @@ SEVERITY_WEIGHTS: dict[Severity, int] = {
 CI_HYGIENE_IDENTS = frozenset({"unpinned-uses", "artipacked"})
 
 CATEGORY_POINT_CAPS: dict[str, int] = {
+    "HIGH": 55,
+    "MEDIUM": 35,
+    "LOW": 10,
     "CI hygiene (unpinned/artipacked)": 20,
     "CI hygiene (confidence Low)": 8,
+    "HIGH (CI confidence Low)": 10,
+    "MEDIUM (CI confidence Low)": 8,
+    "Secret (kemungkinan placeholder / fixture)": 8,
+    "Secret (kemungkinan bukan rahasia / keymap)": 6,
+    "Sinyal perilaku/kapabilitas (malcontent HIGH)": 18,
+    "Sinyal perilaku/kapabilitas (malcontent MEDIUM)": 10,
 }
 
 
@@ -38,6 +47,14 @@ def _classify_finding_weight(finding: NormalizedFinding) -> tuple[str, int, bool
             return "Secret (kemungkinan placeholder / fixture)", 2, False
         if meta.get("low_signal_hint") is True:
             return "Secret (kemungkinan bukan rahasia / keymap)", 1, False
+
+    if finding.scanner == "malcontent":
+        if finding.severity == Severity.CRITICAL:
+            return "Sinyal perilaku/kapabilitas (malcontent CRITICAL)", 25, True
+        if finding.severity == Severity.HIGH:
+            return "Sinyal perilaku/kapabilitas (malcontent HIGH)", 6, True
+        if finding.severity == Severity.MEDIUM:
+            return "Sinyal perilaku/kapabilitas (malcontent MEDIUM)", 1, False
 
     if finding.scanner == "zizmor":
         ident = str(meta.get("ident") or "").lower()
@@ -116,9 +133,13 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         score_breakdown.append(row)
 
     capped_score = min(100, raw_score)
-    # Cegah repo tanpa CRITICAL (hanya placeholder/CI hygiene) melompat ke CRITICAL
+    # Gate verdict CRITICAL yang jujur:
+    # - Tanpa CRITICAL & tanpa sinyal serius -> maks 44 (MEDIUM)
+    # - Tanpa CRITICAL tetapi ada sinyal serius -> maks 69 (HIGH, bukan CRITICAL)
     if not has_critical_finding and not has_serious_signal and capped_score > 44:
         capped_score = 44
+    elif not has_critical_finding and has_serious_signal and capped_score > 69:
+        capped_score = 69
 
     incomplete_count = (
         status_counts.get(ScannerStatus.ERROR.value, 0)
@@ -169,9 +190,9 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
             "Scanner yang dilewati atau gagal tidak boleh dianggap CLEAN."
         )
     elif total_findings == 0:
-        note = "Seluruh scanner Tahap 1 selesai tanpa temuan."
+        note = "Seluruh scanner selesai tanpa temuan."
     else:
-        note = f"Seluruh scanner Tahap 1 selesai dengan {total_findings} temuan unik."
+        note = f"Seluruh scanner selesai dengan {total_findings} temuan unik."
 
     return RiskSummary(
         risk_score=capped_score,

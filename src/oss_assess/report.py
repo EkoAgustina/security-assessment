@@ -150,8 +150,12 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
             notes: list[str] = []
             if meta.get("possible_placeholder"):
                 notes.append("Kemungkinan placeholder")
+            if meta.get("low_signal_hint"):
+                notes.append("Kemungkinan bukan rahasia (keymap)")
             if meta.get("confidence"):
                 notes.append(f"Confidence: {meta['confidence']}")
+            if meta.get("risk_score") is not None:
+                notes.append(f"RiskScore: {meta['risk_score']}")
             if meta.get("has_fix") or meta.get("fixed_version"):
                 fix_txt = (
                     f"Fix: {meta['fixed_version']}" if meta.get("fixed_version") else "Fix tersedia"
