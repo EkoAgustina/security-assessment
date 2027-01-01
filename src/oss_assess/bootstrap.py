@@ -1,8 +1,9 @@
-"""Bootstrap lintas OS untuk mengunduh & memverifikasi biner scanner Tahap 1 (100% stdlib).
+"""Cross-platform scanner binary bootstrapper with SHA-256 verification (100% stdlib).
 
-Mengunduh rilis resmi GitHub dengan validasi redirect HTTPS ketat, verifikasi SHA-256
-(`hmac.compare_digest`), ekstraksi aman tanpa `extractall()`, pemasangan atomik via
-`os.replace()`, serta seed awal database offline OSV-Scanner (`npm` & `crates.io`).
+Downloads pinned official GitHub Releases with strict HTTPS redirect validation,
+SHA-256 verification (`hmac.compare_digest`), safe extraction without `extractall()`,
+atomic installation via `os.replace()`, and offline OSV-Scanner (`npm`, `crates.io`,
+`PyPI`, `Go`) and Grype database seeding.
 """
 
 from __future__ import annotations
@@ -21,13 +22,23 @@ import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import urljoin, urlsplit
 
+from oss_assess.bootstrap_catalog import (
+    _RAW_SPECS,
+    ALLOW_MISSING_PLATFORM_TOOLS,
+    RELEASE_CATALOG,
+    TOOL_INSTALL_ORDER,
+    ToolAsset,
+)
 from oss_assess.config import AppSettings
-from oss_assess.osv_db import download_offline_databases
+from oss_assess.osv_db import (
+    DEFAULT_OSV_ECOSYSTEMS,
+    canonicalize_ecosystem,
+    download_offline_databases,
+)
 from oss_assess.security import sanitize_env
 from oss_assess.subprocess_runner import CommandResult, SafeSubprocessRunner, resolve_binary
 
@@ -36,509 +47,20 @@ MAX_BINARY_BYTES = 250 * 1024 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 300
 STREAM_CHUNK_BYTES = 64 * 1024
 MANIFEST_FILENAME = ".bootstrap-manifest.json"
-DEFAULT_OSV_ECOSYSTEMS: tuple[str, ...] = ("npm", "crates.io")
+_POSIX_EXECUTABLE_MODE = (
+    stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+)
 
 
 class BootstrapError(RuntimeError):
-    """Dilempar saat proses bootstrap gagal atau melanggar validasi keamanan."""
-
-
-@dataclass(frozen=True)
-class ToolAsset:
-    """Metadata rilis biner scanner terpin per OS/arsitektur."""
-
-    tool: str
-    version: str
-    repo: str
-    asset_name: str
-    sha256: str
-    archive_format: str
-    target_name: str
-    optional: bool = False
-    companion_files: tuple[str, ...] = ()
-
-    @property
-    def url(self) -> str:
-        return f"https://github.com/{self.repo}/releases/download/{self.version}/{self.asset_name}"
-
-
-TOOL_INSTALL_ORDER: tuple[str, ...] = (
-    "osv-scanner",
-    "gitleaks",
-    "actionlint",
-    "trivy",
-    "syft",
-    "grype",
-    "opengrep",
-    "gh",
-    "cosign",
-    "scorecard",
-)
-
-_RAW_SPECS: dict[str, dict[str, object]] = {
-    "osv-scanner": {
-        "version": "v2.8.1",
-        "repo": "google/osv-scanner",
-        "optional": False,
-        "assets": {
-            ("darwin", "amd64"): (
-                "osv-scanner_darwin_amd64",
-                "a4c9f489224ef5e0696fb7bb4d85bacdf24b668107af0c072f91298d68662c45",
-                "raw",
-                "osv-scanner",
-            ),
-            ("darwin", "arm64"): (
-                "osv-scanner_darwin_arm64",
-                "93c32a5854767fe0d99a5065ee082d9d9f62a20499b3dae2d0d7d21e62d84fe5",
-                "raw",
-                "osv-scanner",
-            ),
-            ("linux", "amd64"): (
-                "osv-scanner_linux_amd64",
-                "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f",
-                "raw",
-                "osv-scanner",
-            ),
-            ("linux", "arm64"): (
-                "osv-scanner_linux_arm64",
-                "883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc",
-                "raw",
-                "osv-scanner",
-            ),
-            ("windows", "amd64"): (
-                "osv-scanner_windows_amd64.exe",
-                "aa70d283726977941ff7a0f227601f763b359b68d81f24e8514e7fe7b90809af",
-                "raw",
-                "osv-scanner.exe",
-            ),
-            ("windows", "arm64"): (
-                "osv-scanner_windows_arm64.exe",
-                "b69ad6146847a06e01047dd1f67512745fd725289b67394235608943f6a087d9",
-                "raw",
-                "osv-scanner.exe",
-            ),
-        },
-    },
-    "gitleaks": {
-        "version": "v8.30.1",
-        "repo": "gitleaks/gitleaks",
-        "optional": False,
-        "assets": {
-            ("darwin", "amd64"): (
-                "gitleaks_8.30.1_darwin_x64.tar.gz",
-                "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709",
-                "tar.gz",
-                "gitleaks",
-            ),
-            ("darwin", "arm64"): (
-                "gitleaks_8.30.1_darwin_arm64.tar.gz",
-                "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5",
-                "tar.gz",
-                "gitleaks",
-            ),
-            ("linux", "amd64"): (
-                "gitleaks_8.30.1_linux_x64.tar.gz",
-                "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
-                "tar.gz",
-                "gitleaks",
-            ),
-            ("linux", "arm64"): (
-                "gitleaks_8.30.1_linux_arm64.tar.gz",
-                "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080",
-                "tar.gz",
-                "gitleaks",
-            ),
-            ("windows", "amd64"): (
-                "gitleaks_8.30.1_windows_x64.zip",
-                "d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e",
-                "zip",
-                "gitleaks.exe",
-            ),
-            ("windows", "arm64"): (
-                "gitleaks_8.30.1_windows_arm64.zip",
-                "b95f5e4f5c425cedca7ee203d9afd29597e692c4924a12ed42f970537c72cc0f",
-                "zip",
-                "gitleaks.exe",
-            ),
-        },
-    },
-    "actionlint": {
-        "version": "v1.7.12",
-        "repo": "rhysd/actionlint",
-        "optional": False,
-        "assets": {
-            ("darwin", "amd64"): (
-                "actionlint_1.7.12_darwin_amd64.tar.gz",
-                "5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644",
-                "tar.gz",
-                "actionlint",
-            ),
-            ("darwin", "arm64"): (
-                "actionlint_1.7.12_darwin_arm64.tar.gz",
-                "aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f",
-                "tar.gz",
-                "actionlint",
-            ),
-            ("linux", "amd64"): (
-                "actionlint_1.7.12_linux_amd64.tar.gz",
-                "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8",
-                "tar.gz",
-                "actionlint",
-            ),
-            ("linux", "arm64"): (
-                "actionlint_1.7.12_linux_arm64.tar.gz",
-                "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6",
-                "tar.gz",
-                "actionlint",
-            ),
-            ("windows", "amd64"): (
-                "actionlint_1.7.12_windows_amd64.zip",
-                "6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9",
-                "zip",
-                "actionlint.exe",
-            ),
-            ("windows", "arm64"): (
-                "actionlint_1.7.12_windows_arm64.zip",
-                "cadcf7ea4efe3a68728893813643cebe1185e5b1d4be5b96245f65c9a4d5ea41",
-                "zip",
-                "actionlint.exe",
-            ),
-        },
-    },
-    "trivy": {
-        "version": "v0.77.0",
-        "repo": "aquasecurity/trivy",
-        "optional": False,
-        "allow_missing_platform": True,
-        "assets": {
-            ("darwin", "amd64"): (
-                "trivy_0.77.0_macOS-64bit.tar.gz",
-                "80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7",
-                "tar.gz",
-                "trivy",
-            ),
-            ("darwin", "arm64"): (
-                "trivy_0.77.0_macOS-ARM64.tar.gz",
-                "83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5",
-                "tar.gz",
-                "trivy",
-            ),
-            ("linux", "amd64"): (
-                "trivy_0.77.0_Linux-64bit.tar.gz",
-                "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
-                "tar.gz",
-                "trivy",
-            ),
-            ("linux", "arm64"): (
-                "trivy_0.77.0_Linux-ARM64.tar.gz",
-                "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595",
-                "tar.gz",
-                "trivy",
-            ),
-            ("windows", "amd64"): (
-                "trivy_0.77.0_windows-64bit.zip",
-                "a9edb7f1fa8cc1617368dc9012a949448f37e0649f3995028bf15d0915115ceb",
-                "zip",
-                "trivy.exe",
-            ),
-        },
-    },
-    "syft": {
-        "version": "v1.58.0",
-        "repo": "anchore/syft",
-        "optional": False,
-        "assets": {
-            ("darwin", "amd64"): (
-                "syft_1.58.0_darwin_amd64.tar.gz",
-                "2c9a9b71cc4437e3cf32a4f1ff05867cb4afc8a8f7fa93ee1dc4dcd6de632cc4",
-                "tar.gz",
-                "syft",
-            ),
-            ("darwin", "arm64"): (
-                "syft_1.58.0_darwin_arm64.tar.gz",
-                "24818be31c9473ad791e80802412e0942da8a2747facb53432b0c3053a699053",
-                "tar.gz",
-                "syft",
-            ),
-            ("linux", "amd64"): (
-                "syft_1.58.0_linux_amd64.tar.gz",
-                "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8",
-                "tar.gz",
-                "syft",
-            ),
-            ("linux", "arm64"): (
-                "syft_1.58.0_linux_arm64.tar.gz",
-                "3d9c44f7ce58599d3bd81461dfec1db79d0df5590485376831b079896448b1e2",
-                "tar.gz",
-                "syft",
-            ),
-            ("windows", "amd64"): (
-                "syft_1.58.0_windows_amd64.zip",
-                "ded1dc54ffa38b527ec49d075ae3725ed1b772582c0388a848cfdaebbae73d5f",
-                "zip",
-                "syft.exe",
-            ),
-            ("windows", "arm64"): (
-                "syft_1.58.0_windows_arm64.zip",
-                "3e22ca65ced65243dcad2002f8e2b80b705aa8666c80d22fde418c83fe179254",
-                "zip",
-                "syft.exe",
-            ),
-        },
-    },
-    "grype": {
-        "version": "v0.124.0",
-        "repo": "anchore/grype",
-        "optional": False,
-        "allow_missing_platform": True,
-        "assets": {
-            ("darwin", "amd64"): (
-                "grype_0.124.0_darwin_amd64.tar.gz",
-                "99d9e657523dd7299c7ec382ce1ee42749bbd8a1dce9f04dc4fcd4d35b83422e",
-                "tar.gz",
-                "grype",
-            ),
-            ("darwin", "arm64"): (
-                "grype_0.124.0_darwin_arm64.tar.gz",
-                "0b7a3ebc5060c8b5d45c3f888c8d51c7d07b722326618c4bd3b1cfcffc5ed2e8",
-                "tar.gz",
-                "grype",
-            ),
-            ("linux", "amd64"): (
-                "grype_0.124.0_linux_amd64.tar.gz",
-                "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe",
-                "tar.gz",
-                "grype",
-            ),
-            ("linux", "arm64"): (
-                "grype_0.124.0_linux_arm64.tar.gz",
-                "aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145",
-                "tar.gz",
-                "grype",
-            ),
-            ("windows", "amd64"): (
-                "grype_0.124.0_windows_amd64.zip",
-                "e9d699622f579ee1b0d59b2bac2a1acdde839a47f7fe38226310c694c278bcbb",
-                "zip",
-                "grype.exe",
-            ),
-        },
-    },
-    "opengrep": {
-        "version": "v2.3.0",
-        "repo": "opengrep/opengrep",
-        "optional": False,
-        "allow_missing_platform": True,
-        "assets": {
-            ("darwin", "arm64"): (
-                "opengrep_osx_arm64",
-                "c402e38a0c79ce4bc5c809a4fa32763a88177917e8fdb55a6f92da1603ffa8ce",
-                "raw",
-                "opengrep",
-            ),
-            ("darwin", "amd64"): (
-                "opengrep_osx_x86",
-                "335c2640a4467d5c19793385fdeb384a9637d012cfece3830d59d5173eb71e16",
-                "raw",
-                "opengrep",
-            ),
-            ("linux", "arm64"): (
-                "opengrep_linux_aarch64",
-                "421c14870117f5d49d39ff9b0b1104a66b43ab377b7f6e314ad39271fd1d48cd",
-                "raw",
-                "opengrep",
-            ),
-            ("linux", "amd64"): (
-                "opengrep_linux_x86",
-                "d4bbf1f13eb9d56aca7b4d61a1976fa81008bfe948745852c9d42f93053e9f07",
-                "raw",
-                "opengrep",
-            ),
-            ("windows", "amd64"): (
-                "opengrep_windows_x86.zip",
-                "2797585b44669ebeaa91507abf8604fbeef75c7621fc9a036b9be1c1376270ba",
-                "zip",
-                "opengrep.exe",
-                (
-                    "libgcc_s_seh-1.dll",
-                    "libgmp-10.dll",
-                    "libpcre2-8-0.dll",
-                    "libstdc++-6.dll",
-                    "libwinpthread-1.dll",
-                    "libzstd-1.dll",
-                ),
-            ),
-        },
-    },
-    "gh": {
-        "version": "v2.108.0",
-        "repo": "cli/cli",
-        "optional": False,
-        "assets": {
-            ("darwin", "amd64"): (
-                "gh_2.108.0_macOS_amd64.zip",
-                "6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4",
-                "zip",
-                "gh",
-            ),
-            ("darwin", "arm64"): (
-                "gh_2.108.0_macOS_arm64.zip",
-                "1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509",
-                "zip",
-                "gh",
-            ),
-            ("linux", "amd64"): (
-                "gh_2.108.0_linux_amd64.tar.gz",
-                "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
-                "tar.gz",
-                "gh",
-            ),
-            ("linux", "arm64"): (
-                "gh_2.108.0_linux_arm64.tar.gz",
-                "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02",
-                "tar.gz",
-                "gh",
-            ),
-            ("windows", "amd64"): (
-                "gh_2.108.0_windows_amd64.zip",
-                "fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7",
-                "zip",
-                "gh.exe",
-            ),
-            ("windows", "arm64"): (
-                "gh_2.108.0_windows_arm64.zip",
-                "b5c83ab9c836e89ebbe779902495565903b9eddf98688c7bf4af8898693c087e",
-                "zip",
-                "gh.exe",
-            ),
-        },
-    },
-    "cosign": {
-        "version": "v3.1.7",
-        "repo": "sigstore/cosign",
-        "optional": False,
-        "allow_missing_platform": True,
-        "assets": {
-            ("darwin", "amd64"): (
-                "cosign-darwin-amd64",
-                "95e7b4de8ede9874d7e3550e80ba792341490fa6ad33b8dd704dec9fa86943b6",
-                "raw",
-                "cosign",
-            ),
-            ("darwin", "arm64"): (
-                "cosign-darwin-arm64",
-                "b631fe3891235e5359c0564b789b958862b36cb16ef476954caac7e57c150522",
-                "raw",
-                "cosign",
-            ),
-            ("linux", "amd64"): (
-                "cosign-linux-amd64",
-                "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
-                "raw",
-                "cosign",
-            ),
-            ("linux", "arm64"): (
-                "cosign-linux-arm64",
-                "c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977",
-                "raw",
-                "cosign",
-            ),
-            ("windows", "amd64"): (
-                "cosign-windows-amd64.exe",
-                "be12bfd0f59136ea1c044edbca976a15b448a931239c58e020edc90dd6721695",
-                "raw",
-                "cosign.exe",
-            ),
-        },
-    },
-    "scorecard": {
-        "version": "v5.7.0",
-        "repo": "ossf/scorecard",
-        "optional": True,
-        "assets": {
-            ("darwin", "amd64"): (
-                "scorecard_5.7.0_darwin_amd64.tar.gz",
-                "d996794804b497d8bb267b8e7c6d5d91416437218cfbae97ecf85c7030c103dc",
-                "tar.gz",
-                "scorecard",
-            ),
-            ("darwin", "arm64"): (
-                "scorecard_5.7.0_darwin_arm64.tar.gz",
-                "5b9d68508787a16edadabc9559743d0ef8388b730dbccaaf3052788947050202",
-                "tar.gz",
-                "scorecard",
-            ),
-            ("linux", "amd64"): (
-                "scorecard_5.7.0_linux_amd64.tar.gz",
-                "3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3",
-                "tar.gz",
-                "scorecard",
-            ),
-            ("linux", "arm64"): (
-                "scorecard_5.7.0_linux_arm64.tar.gz",
-                "4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2",
-                "tar.gz",
-                "scorecard",
-            ),
-            ("windows", "amd64"): (
-                "scorecard_5.7.0_windows_amd64.tar.gz",
-                "f050ec52248c434764e4f2228cba150151568b8bcc1c2b095d027afe0c32bea2",
-                "tar.gz",
-                "scorecard.exe",
-            ),
-            ("windows", "arm64"): (
-                "scorecard_5.7.0_windows_arm64.tar.gz",
-                "f6ede11a52bbd1e72ff20ed0578a01fd9d5beef4c92f7fa716b7b9cc26ad3ba1",
-                "tar.gz",
-                "scorecard.exe",
-            ),
-        },
-    },
-}
-
-
-def _build_release_catalog() -> dict[str, dict[tuple[str, str], ToolAsset]]:
-    catalog: dict[str, dict[tuple[str, str], ToolAsset]] = {}
-    for tool_name, spec in _RAW_SPECS.items():
-        version = str(spec["version"])
-        repo = str(spec["repo"])
-        optional = bool(spec["optional"])
-        raw_assets = spec["assets"]
-        assert isinstance(raw_assets, dict)
-        tool_entries: dict[tuple[str, str], ToolAsset] = {}
-        for key, entry in raw_assets.items():
-            if len(entry) == 5:
-                asset_name, sha256, archive_format, target_name, companions = entry
-                companion_files = tuple(companions)
-            else:
-                asset_name, sha256, archive_format, target_name = entry
-                companion_files = ()
-            tool_entries[key] = ToolAsset(
-                tool=tool_name,
-                version=version,
-                repo=repo,
-                asset_name=asset_name,
-                sha256=sha256,
-                archive_format=archive_format,
-                target_name=target_name,
-                optional=optional,
-                companion_files=companion_files,
-            )
-        catalog[tool_name] = tool_entries
-    return catalog
-
-
-RELEASE_CATALOG: dict[str, dict[tuple[str, str], ToolAsset]] = _build_release_catalog()
-ALLOW_MISSING_PLATFORM_TOOLS: frozenset[str] = frozenset(
-    name for name, spec in _RAW_SPECS.items() if bool(spec.get("allow_missing_platform", False))
-)
+    """Raised when binary bootstrap fails or violates security checks."""
 
 
 def detect_platform(
     platform_name: str | None = None,
     machine: str | None = None,
 ) -> tuple[str, str]:
-    """Normalisasi OS (`darwin`/`linux`/`windows`) dan arsitektur (`arm64`/`amd64`)."""
+    """Normalize OS (`darwin`/`linux`/`windows`) and CPU architecture (`arm64`/`amd64`)."""
     raw_os = (sys.platform if platform_name is None else platform_name).strip().lower()
     if raw_os == "darwin":
         norm_os = "darwin"
@@ -548,8 +70,8 @@ def detect_platform(
         norm_os = "windows"
     else:
         raise BootstrapError(
-            f"Sistem operasi tidak didukung: {raw_os!r}. "
-            "Hanya darwin (macOS), linux, dan win32 (Windows) yang didukung."
+            f"Unsupported operating system: {raw_os!r}. "
+            "Only darwin (macOS), linux, and win32 (Windows) are supported."
         )
 
     raw_arch = (platform.machine() if machine is None else machine).strip().lower()
@@ -559,8 +81,8 @@ def detect_platform(
         norm_arch = "amd64"
     else:
         raise BootstrapError(
-            f"Arsitektur CPU tidak didukung: {raw_arch!r}. "
-            "Hanya arm64/aarch64 dan x86_64/amd64 yang didukung."
+            f"Unsupported CPU architecture: {raw_arch!r}. "
+            "Only arm64/aarch64 and x86_64/amd64 are supported."
         )
 
     return norm_os, norm_arch
@@ -572,7 +94,7 @@ def select_assets(
     *,
     with_scorecard: bool = False,
 ) -> list[ToolAsset]:
-    """Kembalikan daftar aset biner terpin secara berurutan (osv-scanner selalu pertama)."""
+    """Return ordered list of pinned binary assets (osv-scanner is always first)."""
     selected: list[ToolAsset] = []
     for tool_name in TOOL_INSTALL_ORDER:
         tool_map = RELEASE_CATALOG[tool_name]
@@ -581,7 +103,7 @@ def select_assets(
             if tool_name in ALLOW_MISSING_PLATFORM_TOOLS:
                 continue
             raise BootstrapError(
-                f"Aset untuk '{tool_name}' tidak tersedia pada platform ({os_name}, {arch})."
+                f"Release asset for '{tool_name}' is unavailable for platform ({os_name}, {arch})."
             )
         if asset.optional and not with_scorecard:
             continue
@@ -595,7 +117,7 @@ def missing_platform_tools(
     *,
     with_scorecard: bool = False,
 ) -> list[str]:
-    """Kembalikan daftar tool (yang mengizinkan absen) tanpa aset pada platform ini."""
+    """Return tools permitted to skip when no upstream release exists for this platform."""
     missing: list[str] = []
     for tool_name in TOOL_INSTALL_ORDER:
         if tool_name not in ALLOW_MISSING_PLATFORM_TOOLS:
@@ -608,33 +130,33 @@ def missing_platform_tools(
 
 
 def validate_download_url(url: str) -> str:
-    """Validasi URL unduhan/redirect: wajib HTTPS ke github.com / *.githubusercontent.com."""
+    """Validate download/redirect URL: require HTTPS on github.com or *.githubusercontent.com."""
     if not isinstance(url, str) or not url.strip():
-        raise BootstrapError("URL unduhan kosong.")
+        raise BootstrapError("Download URL cannot be empty.")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
-        raise BootstrapError("URL unduhan mengandung karakter kontrol tidak valid.")
+        raise BootstrapError("Download URL contains invalid control characters.")
 
     parts = urlsplit(url.strip())
     if parts.scheme != "https":
-        raise BootstrapError(f"Skema URL tidak diizinkan (wajib HTTPS): {parts.scheme!r}")
+        raise BootstrapError(f"Disallowed URL scheme (HTTPS required): {parts.scheme!r}")
     if parts.username or parts.password or "@" in parts.netloc:
-        raise BootstrapError("URL unduhan tidak boleh mengandung kredensial/userinfo.")
+        raise BootstrapError("Download URL must not contain credentials or userinfo.")
 
     hostname = (parts.hostname or "").lower()
     if not hostname or hostname.startswith(".") or hostname.endswith(".") or ".." in hostname:
-        raise BootstrapError(f"Hostname URL tidak valid: {hostname!r}")
+        raise BootstrapError(f"Invalid download URL hostname: {hostname!r}")
 
     allowed = hostname == "github.com" or hostname.endswith(".githubusercontent.com")
     if not allowed:
         raise BootstrapError(
-            f"Host unduhan/redirect tidak diizinkan: {hostname!r}. "
-            "Hanya github.com dan subdomain *.githubusercontent.com yang diizinkan."
+            f"Disallowed download/redirect host: {hostname!r}. "
+            "Only github.com and *.githubusercontent.com subdomains are permitted."
         )
     return url.strip()
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Validasi setiap hop redirect agar tidak keluar dari HTTPS & host GitHub resmi."""
+    """Validate every redirect hop stays on HTTPS and official GitHub hosts."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved_url = urljoin(req.full_url, newurl)
@@ -657,7 +179,7 @@ def _copy_bounded_stream(
         total += len(chunk)
         if total > max_bytes:
             raise BootstrapError(
-                f"Ukuran data melebihi batas keamanan ({max_bytes} byte)."
+                f"Data size exceeds safety limit ({max_bytes} bytes)."
             )
         if hasher is not None:
             hasher.update(chunk)
@@ -673,7 +195,7 @@ def download_file(
     timeout: int = DOWNLOAD_TIMEOUT_SECONDS,
     opener: urllib.request.OpenerDirector | None = None,
 ) -> str:
-    """Unduh berkas via HTTPS tervalidasi ke `dest_path` dan kembalikan hex SHA-256."""
+    """Download a file via validated HTTPS into `dest_path` and return its hex SHA-256."""
     validated_url = validate_download_url(url)
     active_opener = opener or urllib.request.build_opener(_SafeRedirectHandler)
     request = urllib.request.Request(
@@ -688,36 +210,36 @@ def download_file(
                 status = response.getcode()
             if status is None or not (200 <= int(status) < 300):
                 raise BootstrapError(
-                    f"Unduhan gagal dengan status HTTP {status} untuk {validated_url}."
+                    f"Download failed with HTTP status {status} for {validated_url}."
                 )
             with dest_path.open("wb") as out_fh:
                 _copy_bounded_stream(response, out_fh, max_bytes=max_bytes, hasher=hasher)
     except urllib.error.HTTPError as exc:
         raise BootstrapError(
-            f"Unduhan gagal dengan status HTTP {exc.code} untuk {validated_url}."
+            f"Download failed with HTTP status {exc.code} for {validated_url}."
         ) from exc
     except urllib.error.URLError as exc:
-        raise BootstrapError(f"Gagal mengunduh {validated_url}: {exc.reason}") from exc
+        raise BootstrapError(f"Failed to download {validated_url}: {exc.reason}") from exc
     except TimeoutError as exc:
-        raise BootstrapError(f"Unduhan melebihi batas timeout ({timeout} detik).") from exc
+        raise BootstrapError(f"Download exceeded timeout ({timeout}s).") from exc
     return hasher.hexdigest()
 
 
 def _validate_archive_member_path(member_name: str) -> str:
-    """Validasi nama entry arsip: tolak path traversal, absolute path, drive, dan NUL."""
+    """Validate archive member path: reject path traversal, absolute paths, drives, and NUL."""
     if not member_name or "\x00" in member_name:
-        raise BootstrapError(f"Nama entry arsip tidak valid: {member_name!r}")
+        raise BootstrapError(f"Invalid archive member name: {member_name!r}")
     normalized = member_name.replace("\\", "/")
     if normalized.startswith("/"):
-        raise BootstrapError(f"Entry arsip memakai path absolut (ditolak): {member_name!r}")
+        raise BootstrapError(f"Archive entry uses disallowed absolute path: {member_name!r}")
     parts = [part for part in normalized.split("/") if part not in ("", ".")]
     if not parts:
         return ""
     if ":" in parts[0]:
-        raise BootstrapError(f"Entry arsip memakai prefix drive (ditolak): {member_name!r}")
+        raise BootstrapError(f"Archive entry uses disallowed drive prefix: {member_name!r}")
     if any(part == ".." for part in parts):
         raise BootstrapError(
-            f"Entry arsip mengandung path traversal '..' (ditolak): {member_name!r}"
+            f"Archive entry contains disallowed path traversal '..': {member_name!r}"
         )
     return parts[-1]
 
@@ -754,7 +276,7 @@ def _extract_from_tar_gz(
     *,
     max_bytes: int = MAX_BINARY_BYTES,
 ) -> None:
-    """Ekstrak persis 1 file reguler bernama `target_name` dari `.tar.gz` tanpa `extractall()`."""
+    """Extract exactly 1 regular file named `target_name` from `.tar.gz` without `extractall()`."""
     matches: list[tarfile.TarInfo] = []
     try:
         with tarfile.open(archive_path, mode="r:gz") as tf:
@@ -762,13 +284,13 @@ def _extract_from_tar_gz(
                 basename = _validate_archive_member_path(member.name)
                 if member.issym() or member.islnk():
                     raise BootstrapError(
-                        f"Arsip mengandung symlink/hardlink yang ditolak: {member.name!r}"
+                        f"Archive contains disallowed symlink/hardlink: {member.name!r}"
                     )
                 if member.isdir():
                     continue
                 if not member.isreg():
                     raise BootstrapError(
-                        f"Arsip mengandung entry non-reguler yang ditolak: {member.name!r}"
+                        f"Archive contains disallowed non-regular entry: {member.name!r}"
                     )
                 if basename == target_name:
                     matches.append(member)
@@ -776,15 +298,15 @@ def _extract_from_tar_gz(
             chosen = _pick_archive_entry(matches, target_name, lambda m: m.name, "tar.gz")
             if chosen.size > max_bytes:
                 raise BootstrapError(
-                    f"Ukuran biner '{target_name}' ({chosen.size} byte) melebihi batas {max_bytes}."
+                    f"Binary '{target_name}' size ({chosen.size} bytes) exceeds limit {max_bytes}."
                 )
             src_fh = tf.extractfile(chosen)
             if src_fh is None:
-                raise BootstrapError(f"Gagal membaca isi '{target_name}' dari arsip tar.gz.")
+                raise BootstrapError(f"Failed to read '{target_name}' from tar.gz archive.")
             with src_fh, dest_path.open("wb") as out_fh:
                 _copy_bounded_stream(src_fh, out_fh, max_bytes=max_bytes)
     except tarfile.TarError as exc:
-        raise BootstrapError(f"Arsip tar.gz rusak atau tidak valid: {exc}") from exc
+        raise BootstrapError(f"Corrupted or invalid tar.gz archive: {exc}") from exc
 
 
 def _extract_from_zip_files(
@@ -795,7 +317,7 @@ def _extract_from_zip_files(
     tool_prefix: str,
     max_bytes: int = MAX_BINARY_BYTES,
 ) -> dict[str, Path]:
-    """Ekstrak tepat 1 file reguler untuk setiap nama di `expected_names` tanpa `extractall()`."""
+    """Extract exactly 1 regular file per name in `expected_names` without `extractall()`."""
     unique_names = tuple(dict.fromkeys(expected_names))
     matches: dict[str, list[zipfile.ZipInfo]] = {name: [] for name in unique_names}
     staged_paths: dict[str, Path] = {}
@@ -806,14 +328,14 @@ def _extract_from_zip_files(
                 unix_mode = info.external_attr >> 16
                 if stat.S_ISLNK(unix_mode):
                     raise BootstrapError(
-                        f"Arsip zip mengandung symlink yang ditolak: {info.filename!r}"
+                        f"Zip archive contains disallowed symlink: {info.filename!r}"
                     )
                 if info.is_dir():
                     continue
                 file_type = stat.S_IFMT(unix_mode)
                 if file_type != 0 and not stat.S_ISREG(unix_mode):
                     raise BootstrapError(
-                        f"Arsip zip mengandung entry non-reguler yang ditolak: {info.filename!r}"
+                        f"Zip archive contains disallowed non-regular entry: {info.filename!r}"
                     )
                 if basename in matches:
                     matches[basename].append(info)
@@ -828,8 +350,8 @@ def _extract_from_zip_files(
                 total_declared += chosen.file_size
                 if total_declared > max_bytes:
                     raise BootstrapError(
-                        f"Total ukuran hasil ekstraksi ({total_declared} byte) "
-                        f"melebihi batas {max_bytes}."
+                        f"Total extracted size ({total_declared} bytes) "
+                        f"exceeds limit {max_bytes}."
                     )
 
             total_written = 0
@@ -838,7 +360,7 @@ def _extract_from_zip_files(
                 remaining = max_bytes - total_written
                 if remaining < 0:
                     raise BootstrapError(
-                        f"Ukuran data melebihi batas keamanan ({max_bytes} byte)."
+                        f"Data size exceeds safety limit ({max_bytes} bytes)."
                     )
                 st_fd, st_name = tempfile.mkstemp(dir=staging_dir, prefix=f".{tool_prefix}.bin.")
                 os.close(st_fd)
@@ -849,7 +371,7 @@ def _extract_from_zip_files(
     except zipfile.BadZipFile as exc:
         for path in staged_paths.values():
             path.unlink(missing_ok=True)
-        raise BootstrapError(f"Arsip zip rusak atau tidak valid: {exc}") from exc
+        raise BootstrapError(f"Corrupted or invalid zip archive: {exc}") from exc
     except Exception:
         for path in staged_paths.values():
             path.unlink(missing_ok=True)
@@ -864,7 +386,7 @@ def _extract_from_zip(
     *,
     max_bytes: int = MAX_BINARY_BYTES,
 ) -> None:
-    """Ekstrak persis 1 file reguler bernama `target_name` dari `.zip` tanpa `extractall()`."""
+    """Extract exactly 1 regular file named `target_name` from `.zip` without `extractall()`."""
     staged = _extract_from_zip_files(
         archive_path,
         (target_name,),
@@ -938,7 +460,7 @@ def install_tool_asset(
     downloader: Callable[[str, Path], str] = download_file,
     max_binary_bytes: int = MAX_BINARY_BYTES,
 ) -> str:
-    """Pasang 1 biner terpin (+ companion_files bila ada) secara atomik."""
+    """Install one pinned binary (plus companion files if any) atomically."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     manifest = _load_manifest(bin_dir)
     if not force and _is_already_installed(bin_dir, asset, manifest):
@@ -954,17 +476,17 @@ def install_tool_asset(
         actual_sha256 = downloader(asset.url, dl_path)
         if not hmac.compare_digest(actual_sha256.lower(), asset.sha256.lower()):
             raise BootstrapError(
-                f"Checksum SHA-256 tidak cocok untuk {asset.asset_name}: "
-                f"diharapkan {asset.sha256}, didapat {actual_sha256}."
+                f"SHA-256 mismatch for {asset.asset_name}: "
+                f"expected {asset.sha256}, got {actual_sha256}."
             )
 
         if asset.archive_format == "raw":
             if asset.companion_files:
-                raise BootstrapError("Format 'raw' tidak mendukung companion_files.")
+                raise BootstrapError("Format 'raw' does not support companion_files.")
             staged_files[asset.target_name] = dl_path
         elif asset.archive_format == "tar.gz":
             if asset.companion_files:
-                raise BootstrapError("Format 'tar.gz' tidak mendukung companion_files.")
+                raise BootstrapError("Format 'tar.gz' does not support companion_files.")
             st_fd, st_name = tempfile.mkstemp(dir=bin_dir, prefix=f".{asset.tool}.bin.")
             os.close(st_fd)
             stage_path = Path(st_name)
@@ -982,12 +504,12 @@ def install_tool_asset(
                 max_bytes=max_binary_bytes,
             )
         else:
-            raise BootstrapError(f"Format arsip tidak dikenal: {asset.archive_format!r}")
+            raise BootstrapError(f"Unsupported archive format: {asset.archive_format!r}")
 
         if os_name != "windows" and sys.platform != "win32":
-            os.chmod(staged_files[asset.target_name], 0o755)
+            os.chmod(staged_files[asset.target_name], _POSIX_EXECUTABLE_MODE)
 
-        # Pasang companion_files dulu lalu target binary secara atomik
+        # Atomically install companion files first, then the target binary
         install_sequence = (*asset.companion_files, asset.target_name)
         for filename in install_sequence:
             src_tmp = staged_files.pop(filename)
@@ -1017,10 +539,11 @@ def _missing_osv_ecosystems(
     *,
     force: bool,
 ) -> list[str]:
+    canonical = [canonicalize_ecosystem(eco) for eco in ecosystems if eco and eco.strip()]
     if force:
-        return list(ecosystems)
+        return canonical
     missing: list[str] = []
-    for eco in ecosystems:
+    for eco in canonical:
         db_zip = osv_db_dir / "osv-scalibr" / eco / "all.zip"
         if not db_zip.is_file():
             missing.append(eco)
@@ -1278,7 +801,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--skip-osv-db",
         action="store_true",
-        help="Skip offline OSV-Scanner database seeding (npm & crates.io).",
+        help="Skip offline OSV-Scanner database seeding (npm, crates.io, PyPI, Go).",
     )
     parser.add_argument(
         "--skip-grype-db",

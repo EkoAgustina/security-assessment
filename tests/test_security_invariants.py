@@ -1,4 +1,4 @@
-"""Security invariant tests wajib (static/AST dibatasi hanya pada src/oss_assess/)."""
+"""Mandatory security invariant tests (static/AST scoped to src/oss_assess/)."""
 
 from __future__ import annotations
 
@@ -30,14 +30,14 @@ def test_no_shell_true_and_all_subprocess_run_have_safe_kwargs() -> None:
                 continue
             kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
 
-            # Dilarang shell=True di mana pun dalam src/oss_assess/
+            # Forbid shell=True anywhere inside src/oss_assess/
             if "shell" in kw_map:
                 shell_val = kw_map["shell"]
                 assert isinstance(shell_val, ast.Constant) and shell_val.value is False, (
-                    f"{file_path}: shell harus Constant False"
+                    f"{file_path}: shell must be Constant False"
                 )
 
-            # Semua subprocess.run wajib punya shell=False, timeout eksplisit, dan env
+            # All subprocess.run calls require shell=False, explicit timeout, and sanitized env
             if (
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr == "run"
@@ -50,8 +50,8 @@ def test_no_shell_true_and_all_subprocess_run_have_safe_kwargs() -> None:
                     and isinstance(kw_map["shell"], ast.Constant)
                     and kw_map["shell"].value is False
                 )
-                assert "timeout" in kw_map, f"{file_path}: subprocess.run wajib punya timeout"
-                assert "env" in kw_map, f"{file_path}: subprocess.run wajib punya env tersanitasi"
+                assert "timeout" in kw_map, f"{file_path}: subprocess.run requires timeout"
+                assert "env" in kw_map, f"{file_path}: subprocess.run requires sanitized env"
 
     assert run_calls_found >= 1
 
@@ -61,7 +61,7 @@ def test_no_docker_or_unsafe_xss_or_cdn_patterns_in_src() -> None:
     for file_path in _iter_src_files((".py",)):
         text = file_path.read_text(encoding="utf-8")
         for token in forbidden_python:
-            assert token not in text, f"Pola terlarang '{token}' ditemukan di {file_path}"
+            assert token not in text, f"Forbidden pattern '{token}' found in {file_path}"
 
     forbidden_web = (
         "|safe",
@@ -84,7 +84,7 @@ def test_no_docker_or_unsafe_xss_or_cdn_patterns_in_src() -> None:
     for file_path in web_files:
         text = file_path.read_text(encoding="utf-8")
         for token in forbidden_web:
-            assert token not in text, f"Pola terlarang '{token}' ditemukan di {file_path}"
+            assert token not in text, f"Forbidden pattern '{token}' found in {file_path}"
 
 
 def test_osv_scanner_uses_strict_offline_flag() -> None:

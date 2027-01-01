@@ -59,6 +59,8 @@ def _detect_guarddog_ecosystems(profile: RepoProfile) -> list[str]:
 
 def _rule_severity(rule_name: str) -> Severity:
     lower = rule_name.lower()
+    if lower.startswith("capability-"):
+        return Severity.LOW
     if any(keyword in lower for keyword in _HIGH_RISK_RULE_KEYWORDS):
         return Severity.HIGH
     return Severity.MEDIUM

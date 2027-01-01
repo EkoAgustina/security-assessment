@@ -1,4 +1,4 @@
-"""Wrapper aman untuk menjalankan biner native via subprocess.run(shell=False)."""
+"""Safe wrapper for executing native binaries via subprocess.run(shell=False)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ VERSION_NUMBER_RE = re.compile(r"\bv?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?
 
 
 def extract_pure_version(raw_output: str) -> str | None:
-    """Ekstrak angka versi murni dari output <scanner> --version."""
+    """Extract a clean version string from `<scanner> --version` output."""
     combined = (raw_output or "").strip()
     if not combined:
         return None
@@ -35,7 +35,7 @@ def extract_pure_version(raw_output: str) -> str | None:
 
 @dataclass(frozen=True)
 class CommandResult:
-    """Hasil eksekusi subprocess yang terukur dan dibatasi ukuran outputnya."""
+    """Bounded, timed subprocess execution result."""
 
     args: tuple[str, ...]
     returncode: int | None
@@ -49,7 +49,7 @@ class CommandResult:
 
 
 def resolve_binary(binary_name: str, search_path: str | None = None) -> str | None:
-    """Cari lokasi absolut biner lokal dengan prioritas data_dir/bin > venv > PATH."""
+    """Resolve an absolute local binary path prioritizing data_dir/bin > venv > PATH."""
     if (
         not binary_name
         or binary_name.startswith("-")
@@ -92,7 +92,7 @@ def _truncate_text(value: str | bytes | None, max_bytes: int) -> tuple[str, bool
 
 
 class SafeSubprocessRunner:
-    """Menjalankan perintah native dengan shell=False, timeout, batas output, dan env bersih."""
+    """Execute native commands with shell=False, explicit timeout, output caps, and clean env."""
 
     def __init__(self, *, max_output_bytes: int = 2 * 1024 * 1024) -> None:
         self.max_output_bytes = max_output_bytes
@@ -181,7 +181,7 @@ class SafeSubprocessRunner:
             out_text, out_trunc = _read_bounded_file(out_fh, self.max_output_bytes)
             err_text, err_trunc = _read_bounded_file(err_fh, self.max_output_bytes)
 
-            # Dukungan bila subprocess.run di-mock dan mengembalikan stdout/stderr langsung
+            # Support mocked subprocess.run returning stdout/stderr directly
             if not out_text and completed.stdout is not None:
                 out_text, out_trunc = _truncate_text(completed.stdout, self.max_output_bytes)
             if not err_text and completed.stderr is not None:
@@ -204,7 +204,7 @@ class SafeSubprocessRunner:
         timeout: int = 10,
         version_args: Sequence[str] = ("--version",),
     ) -> str | None:
-        """Ambil baris versi pertama dari biner scanner."""
+        """Extract the version string from the scanner binary."""
         result = self.run([binary_path, *version_args], env=env, timeout=timeout)
         if result.timed_out or result.not_found or result.error_message:
             return None

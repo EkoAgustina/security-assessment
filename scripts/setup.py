@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Skrip setup 1 perintah lintas OS (macOS / Linux / Windows) berbasis stdlib Python.
+"""One-command cross-platform setup script (macOS / Linux / Windows) using stdlib Python.
 
-Langkah yang dijalankan:
-1. Validasi versi Python >= 3.11.
-2. Buat virtual environment `.venv` bila belum ada.
-3. Instal dependensi Python terkunci (`requirements.lock.txt`) + paket proyek (`--no-deps -e .`).
-4. Jalankan `python -m oss_assess.bootstrap` untuk memasang biner scanner & seed DB OSV offline.
+Steps executed:
+1. Validate Python >= 3.11.
+2. Create the `.venv` virtual environment if not present.
+3. Install locked dependencies (`requirements.lock.txt`) + project package (`--no-deps -e .`).
+4. Run `python -m oss_assess.bootstrap` to install verified scanner binaries & seed offline DBs.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ STEP_TIMEOUT_SECONDS = 600
 
 
 def get_venv_python(venv_dir: Path, *, platform_name: str | None = None) -> Path:
-    """Kembalikan lokasi interpreter Python di dalam `.venv` sesuai OS."""
+    """Return the Python interpreter path inside `.venv` for the target OS."""
     plat = (sys.platform if platform_name is None else platform_name).lower()
     if plat == "win32":
         return venv_dir / "Scripts" / "python.exe"
@@ -29,7 +29,7 @@ def get_venv_python(venv_dir: Path, *, platform_name: str | None = None) -> Path
 
 
 def format_run_command(platform_name: str | None = None) -> str:
-    """Kembalikan perintah singkat menyalakan server web lokal sesuai OS."""
+    """Return the command to start the local web server for the target OS."""
     plat = (sys.platform if platform_name is None else platform_name).lower()
     if plat == "win32":
         return r".venv\Scripts\python.exe -m oss_assess.main"
@@ -39,14 +39,14 @@ def format_run_command(platform_name: str | None = None) -> str:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Setup 1 perintah untuk OSS Security Assessment (.venv, dependensi terkunci, "
-            "biner scanner terverifikasi SHA-256, dan seed DB offline OSV)."
+            "One-command setup for OSS Security Assessment (.venv, locked dependencies, "
+            "SHA-256 verified scanner binaries, and offline OSV/Grype vulnerability databases)."
         )
     )
     parser.add_argument(
         "--with-scorecard",
         action="store_true",
-        help="Ikut memasang biner opsional OpenSSF Scorecard (v5.7.0).",
+        help="Also install optional OpenSSF Scorecard binary (v5.7.0).",
     )
     parser.add_argument(
         "--skip-osv-db",
@@ -61,12 +61,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Paksa unduh ulang biner scanner dan database offline OSV.",
+        help="Force re-downloading scanner binaries and refreshing offline databases.",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Teruskan --dry-run ke tahap bootstrap biner.",
+        help="Pass --dry-run to the binary bootstrap step.",
     )
     return parser
 
@@ -94,12 +94,12 @@ def run_setup(
     version_info: tuple[int, ...] | None = None,
     runner=subprocess.run,
 ) -> int:
-    """Jalankan alur setup lengkap menggunakan `subprocess.run(..., shell=False)`."""
+    """Execute the complete setup workflow using `subprocess.run(..., shell=False)`."""
     ver = sys.version_info if version_info is None else version_info
     if tuple(ver[:2]) < MIN_PYTHON:
         print(
-            f"Error: Dibutuhkan Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]} "
-            f"(terdeteksi {ver[0]}.{ver[1]}).",
+            f"Error: Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]} is required "
+            f"(detected {ver[0]}.{ver[1]}).",
             file=sys.stderr,
         )
         return 1
@@ -111,34 +111,34 @@ def run_setup(
     lockfile = root / "requirements.lock.txt"
 
     if not lockfile.is_file():
-        print(f"Error: File lockfile tidak ditemukan: {lockfile}", file=sys.stderr)
+        print(f"Error: Lockfile not found: {lockfile}", file=sys.stderr)
         return 1
 
     steps: list[tuple[str, list[str]]] = []
     if not venv_python.exists():
         steps.append(
             (
-                "Membuat virtual environment (.venv)",
+                "Creating virtual environment (.venv)",
                 [sys.executable, "-m", "venv", str(venv_dir)],
             )
         )
 
     steps.append(
         (
-            "Memasang dependensi Python terkunci (requirements.lock.txt)",
+            "Installing locked Python dependencies (requirements.lock.txt)",
             [str(venv_python), "-m", "pip", "install", "-r", str(lockfile)],
         )
     )
     steps.append(
         (
-            "Memasang paket proyek secara editable (--no-deps)",
+            "Installing project package in editable mode (--no-deps)",
             [str(venv_python), "-m", "pip", "install", "--no-deps", "-e", str(root)],
         )
     )
     bootstrap_flags = _collect_bootstrap_flags(args)
     steps.append(
         (
-            "Menjalankan bootstrap biner scanner & seed DB OSV offline",
+            "Running scanner binary bootstrap and offline vulnerability DB seeding",
             [str(venv_python), "-m", "oss_assess.bootstrap", *bootstrap_flags],
         )
     )
@@ -154,16 +154,16 @@ def run_setup(
         )
         if result.returncode != 0:
             print(
-                f"Error: Tahap gagal ({label}) dengan kode keluar {result.returncode}.",
+                f"Error: Step failed ({label}) with exit code {result.returncode}.",
                 file=sys.stderr,
             )
             return result.returncode or 1
 
     start_cmd = format_run_command(platform_name=platform_name)
-    print("\nSetup selesai!")
-    print("Jalankan aplikasi web lokal dengan:")
+    print("\nSetup complete!")
+    print("Start the local web application with:")
     print(f"  {start_cmd}")
-    print("Lalu buka di browser: http://127.0.0.1:8000")
+    print("Then open in your browser: http://127.0.0.1:8000")
     return 0
 
 
