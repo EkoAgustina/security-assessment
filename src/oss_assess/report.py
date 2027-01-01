@@ -1,11 +1,33 @@
-"""JSON and Markdown security assessment report exporters (100% English)."""
+"""JSON, Markdown, SARIF 2.1.0, and standalone HTML report exporters (100% English)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from pathlib import Path
 from typing import Any
 
+from jinja2 import Environment, FileSystemLoader
+
+from oss_assess.policy import evaluate_policy
+from oss_assess.security import redact_secrets
 from oss_assess.summary import build_executive_summary
+
+_TEMPLATES_DIR = Path(__file__).resolve().parent / "frontend" / "templates"
+_EXPORT_JINJA_ENV = Environment(
+    loader=FileSystemLoader(str(_TEMPLATES_DIR)),
+    autoescape=True,
+)
+_SARIF_SCHEMA_URL = "https://json.schemastore.org/sarif-2.1.0.json"
+_HOST_PATH_RE = re.compile(r"(?:/Users/|/private/|/var/|/tmp/|[A-Za-z]:\\)[^\s,;\"']+")
+_SARIF_LEVEL_MAP: dict[str, str] = {
+    "CRITICAL": "error",
+    "HIGH": "error",
+    "MEDIUM": "warning",
+    "LOW": "note",
+    "INFO": "note",
+}
 
 
 def _md_escape(value: Any) -> str:
@@ -20,9 +42,12 @@ def render_json_report(assessment: dict[str, Any]) -> str:
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
-def render_markdown_report(assessment: dict[str, Any]) -> str:
+def render_markdown_report(
+    assessment: dict[str, Any], *, policy_profile: str | None = None
+) -> str:
     """Generate a structured English Markdown report from assessment data."""
     summary = build_executive_summary(assessment)
+    policy = evaluate_policy(assessment, profile_name=policy_profile)
     profile = assessment.get("repo_profile") or {}
     sev_counts = assessment.get("severity_counts") or {}
     partial_suffix = " (Partial)" if assessment.get("is_partial_score") else ""
@@ -77,6 +102,18 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
             "### Assessment Limitations",
             "",
             *[f"- {item}" for item in summary["limitations"]],
+            "",
+            "## Policy Gate",
+            "",
+            f"- **Profile:** {policy.profile_label} (`{policy.profile}`)",
+            f"- **Verdict:** **`{policy.verdict}`** — {policy.summary}",
+            "",
+            "| Rule | Status | Details |",
+            "| --- | --- | --- |",
+            *[
+                f"| {_md_escape(r.label)} | `{_md_escape(r.status)}` | {_md_escape(r.detail)} |"
+                for r in policy.rules
+            ],
             "",
             "## Technical Summary",
             "",
@@ -323,3 +360,198 @@ def render_markdown_report(assessment: dict[str, Any]) -> str:
 
     lines.append("")
     return "\n".join(lines)
+
+
+def _sanitize_sarif_text(value: Any, *, max_chars: int = 1000) -> str:
+    raw = str(value if value is not None else "")
+    cleaned = redact_secrets(raw)
+    cleaned = _HOST_PATH_RE.sub("<path>", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_chars:
+        return cleaned[: max_chars - 3] + "..."
+    return cleaned
+
+
+def _normalize_sarif_uri(raw_path: str) -> str:
+    value = (raw_path or "").strip().replace("\\", "/")
+    if not value:
+        return ""
+    if _HOST_PATH_RE.match(raw_path or ""):
+        return Path(value).name
+    while value.startswith("./"):
+        value = value[2:]
+    value = value.lstrip("/")
+    if ":" in value.split("/", 1)[0]:
+        return Path(value).name
+    return value
+
+
+def _sarif_rule_id(finding: dict[str, Any]) -> str:
+    meta = finding.get("metadata") or {}
+    for key in ("rule_id", "ident", "vuln_id", "kind", "check_name"):
+        val = str(meta.get(key) or "").strip()
+        if val:
+            return val[:120]
+    fid = str(finding.get("finding_id") or "finding").strip()
+    return fid[:120]
+
+
+def render_sarif_report(assessment: dict[str, Any]) -> str:
+    """Serialize assessment results to OASIS SARIF 2.1.0 JSON format."""
+    scanner_runs: list[dict[str, Any]] = list(assessment.get("scanner_runs") or [])
+    all_findings: list[dict[str, Any]] = list(assessment.get("findings") or [])
+
+    findings_by_scanner: dict[str, list[dict[str, Any]]] = {}
+    for finding in all_findings:
+        scanner_name = str(finding.get("scanner") or "unknown")
+        findings_by_scanner.setdefault(scanner_name, []).append(finding)
+
+    # Preserve scanner_runs order and also include any scanner present only in findings
+    run_records: list[dict[str, Any]] = list(scanner_runs)
+    known_names = {str(r.get("scanner_name") or "") for r in run_records}
+    for scanner_name in sorted(findings_by_scanner):
+        if scanner_name not in known_names:
+            run_records.append(
+                {
+                    "scanner_name": scanner_name,
+                    "phase": "SCAN",
+                    "status": "FINDINGS",
+                    "binary_version": None,
+                    "reason": "",
+                }
+            )
+
+    sarif_runs: list[dict[str, Any]] = []
+    for run in run_records:
+        scanner_name = str(run.get("scanner_name") or "unknown")
+        status = str(run.get("status") or "ERROR").upper()
+        reason = _sanitize_sarif_text(run.get("reason") or "")
+        version = str(run.get("binary_version") or "").strip()
+        execution_successful = status in {"PASS", "FINDINGS"}
+
+        rules_map: dict[str, dict[str, Any]] = {}
+        results_list: list[dict[str, Any]] = []
+
+        for finding in findings_by_scanner.get(scanner_name, []):
+            meta = finding.get("metadata") or {}
+            rule_id = _sarif_rule_id(finding)
+            category = str(finding.get("category") or "security")
+            title = _sanitize_sarif_text(finding.get("title") or rule_id, max_chars=300)
+            description = _sanitize_sarif_text(finding.get("description") or "", max_chars=600)
+            evidence = _sanitize_sarif_text(finding.get("evidence") or "", max_chars=300)
+            severity = str(finding.get("severity") or "INFO").upper()
+            level = _SARIF_LEVEL_MAP.get(severity, "note")
+
+            if rule_id not in rules_map:
+                rules_map[rule_id] = {
+                    "id": rule_id,
+                    "shortDescription": {"text": title},
+                    "properties": {"category": category},
+                }
+
+            msg_parts = [title]
+            if description and not title.endswith(description):
+                msg_parts.append(description)
+            if evidence:
+                msg_parts.append(f"Evidence: {evidence}")
+            message_text = " — ".join(msg_parts)
+
+            rel_uri = _normalize_sarif_uri(str(finding.get("file_path") or ""))
+            line_num = finding.get("line_number")
+            valid_line = line_num if isinstance(line_num, int) and line_num >= 1 else None
+
+            locations: list[dict[str, Any]] = []
+            if rel_uri:
+                phys_loc: dict[str, Any] = {"artifactLocation": {"uri": rel_uri}}
+                if valid_line is not None:
+                    phys_loc["region"] = {"startLine": valid_line}
+                locations.append({"physicalLocation": phys_loc})
+
+            fp_seed = f"{scanner_name}|{finding.get('finding_id', '')}|{rel_uri}|{valid_line or 0}"
+            fingerprint = hashlib.sha256(fp_seed.encode("utf-8")).hexdigest()
+
+            props: dict[str, Any] = {
+                "finding_id": str(finding.get("finding_id") or ""),
+                "severity": severity,
+                "category": category,
+            }
+            if meta.get("cvss_score") is not None:
+                props["cvss_score"] = meta["cvss_score"]
+            if meta.get("cvss_vector"):
+                props["cvss_vector"] = str(meta["cvss_vector"])
+            if (
+                meta.get("is_low_signal")
+                or meta.get("possible_placeholder")
+                or meta.get("low_signal_hint")
+            ):
+                props["is_low_signal"] = True
+
+            result_entry: dict[str, Any] = {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": message_text},
+                "partialFingerprints": {"primaryLocationLineHash": fingerprint},
+                "properties": props,
+            }
+            if locations:
+                result_entry["locations"] = locations
+            results_list.append(result_entry)
+
+        driver: dict[str, Any] = {
+            "name": scanner_name,
+            "rules": list(rules_map.values()),
+        }
+        if version:
+            driver["version"] = version
+
+        invocation: dict[str, Any] = {
+            "executionSuccessful": execution_successful,
+            "properties": {
+                "scannerStatus": status,
+                "phase": str(run.get("phase") or ""),
+            },
+        }
+        if not execution_successful:
+            notif_level = "error" if status in {"ERROR", "TIMEOUT"} else "note"
+            invocation["toolExecutionNotifications"] = [
+                {
+                    "descriptor": {"id": f"status/{status.lower()}"},
+                    "level": notif_level,
+                    "message": {"text": reason or f"Scanner finished with status {status}."},
+                }
+            ]
+
+        sarif_runs.append(
+            {
+                "tool": {"driver": driver},
+                "invocations": [invocation],
+                "results": results_list,
+            }
+        )
+
+    sarif_doc = {
+        "$schema": _SARIF_SCHEMA_URL,
+        "version": "2.1.0",
+        "runs": sarif_runs,
+    }
+    return json.dumps(sarif_doc, indent=2, ensure_ascii=False)
+
+
+def render_html_report(
+    assessment: dict[str, Any],
+    *,
+    policy_evaluation: dict[str, Any] | None = None,
+    policy_profile: str | None = None,
+) -> str:
+    """Render a self-contained, autoescaped HTML executive report (zero scripts/CDNs)."""
+    executive_summary = build_executive_summary(assessment)
+    if policy_evaluation is None:
+        policy_data = evaluate_policy(assessment, profile_name=policy_profile).model_dump()
+    else:
+        policy_data = policy_evaluation
+    template = _EXPORT_JINJA_ENV.get_template("export_report.html")
+    return template.render(
+        assessment=assessment,
+        executive_summary=executive_summary,
+        policy=policy_data,
+    )

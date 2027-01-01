@@ -15,7 +15,18 @@ from fastapi.templating import Jinja2Templates
 
 from oss_assess.config import DEFAULT_BIND_HOST, DEFAULT_BIND_PORT, AppSettings
 from oss_assess.db import AssessmentStore
-from oss_assess.report import render_json_report, render_markdown_report
+from oss_assess.policy import (
+    POLICY_PROFILES,
+    PROFILE_LABELS,
+    evaluate_policy,
+    normalize_policy_profile,
+)
+from oss_assess.report import (
+    render_html_report,
+    render_json_report,
+    render_markdown_report,
+    render_sarif_report,
+)
 from oss_assess.scanners import build_stage1_scanners, collect_scanner_availability
 from oss_assess.security import (
     SecurityError,
@@ -357,9 +368,20 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             status_code=303,
         )
 
+    def _resolve_policy_param(raw_policy: str | None) -> str:
+        try:
+            return normalize_policy_profile(raw_policy, default=active_settings.default_policy)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/assessments/{assessment_id}")
-    def view_assessment(request: Request, assessment_id: str) -> Response:
+    def view_assessment(
+        request: Request,
+        assessment_id: str,
+        policy: str | None = None,
+    ) -> Response:
         safe_id = _validate_assessment_id(assessment_id)
+        active_policy = _resolve_policy_param(policy)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
             raise HTTPException(status_code=404, detail="Assessment not found.")
@@ -370,6 +392,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         is_done = assessment.get("status") == "DONE"
         top_packages = _compute_top_osv_packages(findings) if is_done else []
         executive_summary = build_executive_summary(assessment) if is_done else None
+        policy_evaluation = (
+            evaluate_policy(assessment, profile_name=active_policy).model_dump()
+            if is_done
+            else None
+        )
+        policy_profiles = [(p, PROFILE_LABELS[p]) for p in POLICY_PROFILES]
         category_counts = _compute_category_counts(findings) if is_done else {}
 
         scanner_runs = assessment.get("scanner_runs") or []
@@ -404,6 +432,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 "finding_scanners": scanners,
                 "top_packages": top_packages,
                 "executive_summary": executive_summary,
+                "policy_evaluation": policy_evaluation,
+                "policy_profiles": policy_profiles,
                 "category_counts": category_counts,
                 "selected_count": selected_count,
                 "total_scanners": total_scanners,
@@ -429,12 +459,20 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         return RedirectResponse(url="/?deleted=1&skipped=0", status_code=303)
 
     @app.get("/api/assessments/{assessment_id}")
-    def api_get_assessment(assessment_id: str) -> JSONResponse:
+    def api_get_assessment(
+        assessment_id: str,
+        policy: str | None = None,
+    ) -> JSONResponse:
         safe_id = _validate_assessment_id(assessment_id)
+        active_policy = _resolve_policy_param(policy)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
             raise HTTPException(status_code=404, detail="Assessment not found.")
-        return JSONResponse(content=assessment)
+        payload = dict(assessment)
+        payload["policy_evaluation"] = evaluate_policy(
+            assessment, profile_name=active_policy
+        ).model_dump()
+        return JSONResponse(content=payload)
 
     @app.get("/assessments/{assessment_id}/export/json")
     def export_json(assessment_id: str) -> Response:
@@ -451,16 +489,53 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
 
     @app.get("/assessments/{assessment_id}/export/markdown")
-    def export_markdown(assessment_id: str) -> Response:
+    def export_markdown(
+        assessment_id: str,
+        policy: str | None = None,
+    ) -> Response:
         safe_id = _validate_assessment_id(assessment_id)
+        active_policy = _resolve_policy_param(policy)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
             raise HTTPException(status_code=404, detail="Assessment not found.")
-        body = render_markdown_report(assessment)
+        body = render_markdown_report(assessment, policy_profile=active_policy)
         filename = f"assessment-{safe_id[:8]}.md"
         return Response(
             content=body,
             media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/assessments/{assessment_id}/export/sarif")
+    def export_sarif(assessment_id: str) -> Response:
+        safe_id = _validate_assessment_id(assessment_id)
+        assessment = store.get_assessment(safe_id)
+        if assessment is None:
+            raise HTTPException(status_code=404, detail="Assessment not found.")
+        body = render_sarif_report(assessment)
+        filename = f"assessment-{safe_id[:8]}.sarif"
+        return Response(
+            content=body,
+            media_type="application/sarif+json",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/assessments/{assessment_id}/export/html")
+    def export_html(
+        assessment_id: str,
+        policy: str | None = None,
+    ) -> Response:
+        safe_id = _validate_assessment_id(assessment_id)
+        active_policy = _resolve_policy_param(policy)
+        assessment = store.get_assessment(safe_id)
+        if assessment is None:
+            raise HTTPException(status_code=404, detail="Assessment not found.")
+        policy_eval = evaluate_policy(assessment, profile_name=active_policy).model_dump()
+        body = render_html_report(assessment, policy_evaluation=policy_eval)
+        filename = f"assessment-{safe_id[:8]}.html"
+        return Response(
+            content=body,
+            media_type="text/html; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 

@@ -13,7 +13,7 @@ A local, on-demand, cross-platform (macOS / Linux / Windows) web application ($0
 8. **Opengrep SAST (`v2.3.0`):** 100% offline SAST using local bundled YAML rules (`src/oss_assess/rules/opengrep/`) covering supply-chain backdoors, obfuscated execution, and credential exfiltration.
 9. **Malcontent (`mal`) & Malcontent Behavioral Diff (`malcontent-diff`):** Optional offline file capability analysis plus release-over-release behavioral capability diff when an optional **Base Ref / Tag** is provided (macOS/Linux via Homebrew; automatically marked `SKIPPED` when not installed or on Windows).
 10. **GuardDog (`guarddog`):** Optional offline supply-chain malware heuristics for detected `npm`, `PyPI`, and `Go` repositories (`SKIPPED` when unsupported or binary absent).
-11. **Selective Scanning, History Management & Reports:** Choose which of the 13 scanners to run before starting an assessment (`NOT_SELECTED` recorded honestly), single/bulk/delete-all history controls with active-job protection and automatic SBOM cleanup, 4-facet Executive Summary, and a transparent **Multi-Domain Probabilistic Risk Model** ([docs/RISK_SCORING_METHODOLOGY.md](docs/RISK_SCORING_METHODOLOGY.md)) with JSON, Markdown, and CycloneDX SBOM exports.
+11. **Selective Scanning, Policy Gate, History Management & Enterprise Reports:** Choose which of the 13 scanners to run before starting an assessment (`NOT_SELECTED` recorded honestly), evaluate results against deterministic **Policy Gate** compliance profiles (`standard`, `strict`, `advisory`) without altering the risk score, manage history (single/bulk/delete-all with active-job protection and automatic SBOM cleanup), review the 4-facet Executive Summary and **Multi-Domain Probabilistic Risk Model** ([docs/RISK_SCORING_METHODOLOGY.md](docs/RISK_SCORING_METHODOLOGY.md)), and export reports as **OASIS SARIF 2.1.0**, **Self-Contained Printable HTML**, **JSON**, **Markdown**, and **CycloneDX SBOM**.
 
 **Scanner Dependency Distribution (No Docker):**
 - `zizmor==1.34.0` is installed from PyPI via `requirements.lock.txt` into `.venv`.
@@ -36,8 +36,9 @@ src/oss_assess/
 ├── subprocess_runner.py         # Safe subprocess.run(shell=False) & data_dir/bin > .venv > PATH lookup
 ├── collector.py                 # Safe git clone, commit SHA, ecosystem & workflow detection
 ├── scoring.py                   # Multi-Domain Probabilistic Risk Model (CVSS v3.1 + Noisy-OR)
+├── policy.py                    # Deterministic Policy Gate evaluator (standard / strict / advisory)
 ├── summary.py                   # Deterministic English Executive Summary & 4-facet Key Findings
-├── report.py                    # JSON & Markdown report exporters
+├── report.py                    # JSON, Markdown, SARIF 2.1.0, and standalone HTML exporters
 ├── db.py                        # Local SQLite store with safe migrations & bulk history deletion
 ├── worker.py                    # Non-blocking background queue with selective scanner execution
 ├── scanners/                    # Modular scanner adapters
@@ -101,10 +102,23 @@ Initial offline database seeding (`npm` and `crates.io`) runs automatically duri
 .venv\Scripts\python.exe -m ruff check . ; .venv\Scripts\python.exe -m pytest -q
 ```
 
+## Policy Gate & Report Exports
+Every completed assessment is evaluated deterministically against a built-in compliance profile (without altering its academic risk score):
+- **`standard` (default):** Fails on any `CRITICAL` finding, actionable exposed secret, or `CRITICAL` `malcontent-diff` behavioral escalation; warns on incomplete scanner coverage, `HIGH` findings, `HIGH` `malcontent-diff` escalations, or strong-copyleft SBOM licenses (`GPL`, `AGPL`, `SSPL`, `EUPL`).
+- **`strict` (Strict / Production):** Fails on incomplete scanner coverage, any `CRITICAL`/`HIGH` finding, actionable secrets, `HIGH`/`CRITICAL` `malcontent-diff` escalations, or copyleft/`LGPL` SBOM licenses; warns on `MEDIUM` findings or missing release provenance.
+- **`advisory` (Advisory / Research):** Downgrades all blocking conditions to `WARN` for exploratory triage while preserving the fail-safe invariant (incomplete coverage or critical/high/secret findings never evaluate to `PASS`).
+
+Switch profiles in the UI via `?policy=standard|strict|advisory` or configure the default with `OSS_ASSESS_DEFAULT_POLICY`.
+
+Available download endpoints for any completed assessment:
+- **OASIS SARIF 2.1.0:** `GET /assessments/{id}/export/sarif` (`application/sarif+json`)
+- **Self-Contained Printable HTML Executive Report:** `GET /assessments/{id}/export/html?policy=standard` (zero `<script>` tags, zero external CDNs, print-to-PDF ready)
+- **JSON / Markdown / CycloneDX SBOM:** `/export/json`, `/export/markdown`, `/export/sbom`
+
 ## Optional Configuration
 See `.env.example`. Default application data directories (isolated outside `Desktop`/`Documents`):
 - **macOS:** `~/Library/Application Support/oss-security-assessment`
 - **Linux:** `$XDG_DATA_HOME/oss-security-assessment` (fallback `~/.local/share/oss-security-assessment`)
 - **Windows:** `%LOCALAPPDATA%\oss-security-assessment` (fallback `AppData\Local\oss-security-assessment` under the user's home directory)
 
-Verified scanner binaries are stored in the `bin/` subdirectory inside the data directory. Override the data directory via `OSS_ASSESS_DATA_DIR` and the maximum OSV/Opengrep/Malcontent JSON report size via `OSS_ASSESS_MAX_REPORT_BYTES` (default `32 MiB`).
+Verified scanner binaries are stored in the `bin/` subdirectory inside the data directory. Override the data directory via `OSS_ASSESS_DATA_DIR`, the default Policy Gate profile via `OSS_ASSESS_DEFAULT_POLICY` (`standard`, `strict`, or `advisory`), and the maximum JSON report size via `OSS_ASSESS_MAX_REPORT_BYTES` (default `32 MiB`).

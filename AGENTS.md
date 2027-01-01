@@ -48,15 +48,18 @@ Build incrementally. **Only implement the phase/items explicitly requested in th
   7. Opengrep (`v2.3.0` cross-OS bootstrap + local YAML rule packs for supply-chain backdoors, obfuscated execution, and credential exfiltration)
   8. Malcontent (`analyze` mode via optional `mal` binary, excluding `.git/` metadata)
   9. Full English UI/logic/docs standardization, minimalist header, selective scanner execution (`NOT_SELECTED`), history management (Bulk Delete + Delete All with `<dialog>` confirmation and active-job protection), Executive Summary, and Academic Probabilistic Risk Scoring (`docs/RISK_SCORING_METHODOLOGY.md`)
-- **Phase 2B — Deep Supply Chain & Artifact Verification (Remaining):**
+- **Phase 2B — Deep Supply Chain & Artifact Verification (Completed, `v0.3.0`):**
   10. Malcontent `diff` mode (behavioral capability diff between two refs/tags)
   11. GuardDog (supply-chain heuristics for npm, PyPI, Go)
   12. Syft & Grype (SBOM generation in SPDX/CycloneDX and SBOM-based CVE matching)
   13. Trivy (IaC/Dockerfile misconfiguration via `trivy fs --scanners misconfig`; container image scanning optional)
   14. Cosign & GitHub Artifact Attestations (`gh attestation verify`)
-- **Phase 3 — Local AI Triage & Optional Runtime Sandbox (Future):**
-  15. AI-Assisted Triage via local native Ollama (`http://localhost:11434`)—send only filtered findings + targeted snippets, never the full repository
-  16. Optional Runtime Monitoring (eBPF tools such as Falco/Tetragon via lightweight Linux VM like Lima—never mandatory Docker)
+- **Phase 3 — Policy Governance, Enterprise Exports & Drift Analysis:**
+  15. **Batch 1 (Completed):** Deterministic Policy Gate (`standard`, `strict`, `advisory` compliance profiles), OASIS SARIF 2.1.0 export, and self-contained printable HTML Executive Report
+  16. **Batch 2 (Remaining):** Assessment Comparison & Historical Drift Analysis across runs
+- **Phase 4 — Optional Local AI Triage & Runtime Sandbox (Future):**
+  17. AI-Assisted Triage via local native Ollama (`http://localhost:11434`)—send only filtered findings + targeted snippets, never the full repository
+  18. Optional Runtime Monitoring (eBPF tools such as Falco/Tetragon via lightweight Linux VM like Lima—never mandatory Docker)
 
 ## 4. Non-Negotiable Security Rules
 These rules apply across all phases and MUST NEVER be weakened to make tests pass:
@@ -108,7 +111,7 @@ These rules apply across all phases and MUST NEVER be weakened to make tests pas
 - **Malcontent:** File/binary capability analysis (Mach-O, ELF, PE, scripts) and cross-release behavioral `diff`.
 - **GuardDog:** Ecosystem-specific supply-chain malware heuristics (npm, PyPI, Go).
 - **Opengrep:** Offline SAST with local curated YAML rules (backdoors, obfuscation, credential exfiltration).
-- **AI-Assisted Triage (Phase 3):** Filtered findings + high-risk snippets sent to local Ollama only—never the entire repo.
+- **AI-Assisted Triage (Phase 4):** Filtered findings + high-risk snippets sent to local Ollama only—never the entire repo.
 
 ## 6. Coding Standards, Testing & Quality Gates
 - **Environment management:** Use a Python virtual environment (`.venv` / `uv`) with locked dependencies.

@@ -26,8 +26,10 @@
         {% if sbom_available %}
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/sbom">Export SBOM (CycloneDX)</a>
         {% endif %}
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/sarif">Export SARIF</a>
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/html?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export HTML</a>
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json">Export JSON</a>
-        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/markdown">Export Markdown</a>
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/markdown?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export Markdown</a>
         <form
           method="post"
           action="/assessments/{{ assessment.id }}/delete"
@@ -105,6 +107,38 @@
         <div class="verdict-note">{{ assessment.summary_note }}</div>
         {% endif %}
       </div>
+
+      {% if policy_evaluation %}
+      <section class="policy-card policy-{{ policy_evaluation.verdict|lower }}" aria-label="Policy Gate">
+        <div class="policy-head">
+          <div>
+            <div class="policy-title-row">
+              <h2>Policy Gate</h2>
+              <span class="badge badge-policy-{{ policy_evaluation.verdict|lower }}">{{ policy_evaluation.verdict }}</span>
+              <span class="badge badge-neutral">{{ policy_evaluation.profile_label }}</span>
+            </div>
+            <p class="policy-summary">{{ policy_evaluation.summary }}</p>
+          </div>
+          <nav class="policy-switcher" aria-label="Policy profile switcher">
+            {% for prof_key, prof_label in policy_profiles %}
+            <a
+              class="btn btn-secondary btn-sm{% if policy_evaluation.profile == prof_key %} btn-active{% endif %}"
+              href="/assessments/{{ assessment.id }}?policy={{ prof_key }}"
+            >{{ prof_label }}</a>
+            {% endfor %}
+          </nav>
+        </div>
+        <ul class="policy-rules-list">
+          {% for rule in policy_evaluation.rules %}
+          <li class="policy-rule-item">
+            <span class="badge badge-policy-{{ rule.status|lower }}">{{ rule.status }}</span>
+            <strong>{{ rule.label }}:</strong>
+            <span class="muted">{{ rule.detail }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
 
       {% if executive_summary %}
       <section class="summary-card" aria-label="Executive Summary">

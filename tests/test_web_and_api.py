@@ -759,3 +759,111 @@ def test_base_ref_validation_persistence_and_rendering(client: TestClient) -> No
     assert md.status_code == 200
     assert "Base Ref (Behavioral Diff):" in md.text
     assert "v1.0.0" in md.text
+
+
+def test_policy_gate_ui_api_and_sarif_html_exports(client: TestClient) -> None:
+    store: AssessmentStore = client.app.state.store
+    aid = store.create_assessment(
+        ParsedRepo(
+            owner="octocat",
+            repo="policy-exports",
+            clone_url="https://github.com/octocat/policy-exports.git",
+            display_url="https://github.com/octocat/policy-exports",
+        ),
+        selected_scanners=["osv-scanner", "gitleaks"],
+    )
+    runs = [
+        ScannerRunResult(
+            scanner_name="osv-scanner",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.FINDINGS,
+            binary_version="2.8.1",
+            findings=[
+                NormalizedFinding(
+                    finding_id="osv:GHSA-high-1",
+                    scanner="osv-scanner",
+                    severity=Severity.HIGH,
+                    category="dependency-vulnerability",
+                    title="High advisory in demo-lib",
+                    file_path="package-lock.json",
+                    line_number=15,
+                    metadata={"package_name": "demo-lib"},
+                )
+            ],
+        ),
+        ScannerRunResult(
+            scanner_name="gitleaks",
+            phase=ExecutionPhase.SCAN,
+            status=ScannerStatus.PASS,
+            binary_version="8.30.1",
+        ),
+    ]
+    store.save_results(
+        aid,
+        repo_profile=RepoProfile(
+            commit_sha="cafebabe1234",
+            detected_ecosystems=["npm"],
+            sbom_summary={
+                "bom_format": "CycloneDX",
+                "spec_version": "1.5",
+                "component_count": 3,
+                "ecosystem_counts": {"npm": 3},
+                "license_counts": {"MIT": 3},
+            },
+        ),
+        scanner_runs=runs,
+        risk_summary=calculate_risk_summary(runs),
+    )
+
+    # Detail page renders Policy Gate switcher & Export SARIF / HTML buttons
+    detail_std = client.get(f"/assessments/{aid}")
+    assert detail_std.status_code == 200
+    assert "Policy Gate" in detail_std.text
+    assert "Export SARIF" in detail_std.text
+    assert "Export HTML" in detail_std.text
+    assert "badge-policy-warn" in detail_std.text
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in detail_std.text
+
+    # Strict profile switches verdict to FAIL
+    detail_strict = client.get(f"/assessments/{aid}?policy=strict")
+    assert detail_strict.status_code == 200
+    assert "Strict / Production" in detail_strict.text
+    assert "badge-policy-fail" in detail_strict.text
+
+    # Invalid policy profile rejected with 400 on detail, API, and HTML export
+    assert client.get(f"/assessments/{aid}?policy=invalid").status_code == 400
+    assert client.get(f"/api/assessments/{aid}?policy=invalid").status_code == 400
+    assert client.get(f"/assessments/{aid}/export/html?policy=invalid").status_code == 400
+
+    # API includes policy_evaluation for default and explicit profile
+    api_resp = client.get(f"/api/assessments/{aid}?policy=advisory")
+    assert api_resp.status_code == 200
+    api_data = api_resp.json()
+    assert api_data["policy_evaluation"]["profile"] == "advisory"
+    assert api_data["policy_evaluation"]["verdict"] == "WARN"
+
+    # SARIF 2.1.0 export endpoint
+    sarif_resp = client.get(f"/assessments/{aid}/export/sarif")
+    assert sarif_resp.status_code == 200
+    assert sarif_resp.headers["content-type"].startswith("application/sarif+json")
+    assert ".sarif" in sarif_resp.headers["content-disposition"]
+    assert sarif_resp.headers["X-Content-Type-Options"] == "nosniff"
+    sarif_doc = json.loads(sarif_resp.text)
+    assert sarif_doc["version"] == "2.1.0"
+    assert len(sarif_doc["runs"]) == 2
+    assert client.get(f"/assessments/{'0' * 32}/export/sarif").status_code == 404
+    assert client.get("/assessments/not-valid-id/export/sarif").status_code == 400
+
+    # Standalone HTML export endpoint
+    html_resp = client.get(f"/assessments/{aid}/export/html?policy=strict")
+    assert html_resp.status_code == 200
+    assert html_resp.headers["content-type"].startswith("text/html")
+    assert ".html" in html_resp.headers["content-disposition"]
+    assert html_resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert "Strict / Production" in html_resp.text
+    assert "<script" not in html_resp.text.lower()
+    for phrase in FORBIDDEN_INDONESIAN_PHRASES:
+        assert phrase not in html_resp.text
+    assert client.get(f"/assessments/{'0' * 32}/export/html").status_code == 404
+    assert client.get("/assessments/not-valid-id/export/html").status_code == 400
