@@ -2,6 +2,8 @@
 {% block title %}Assessment Comparison — {{ base.owner }}/{{ base.repo_name }}{% endblock %}
 
 {% block content %}
+{% if comparison.method_changes %}<p class="card">Check scope before attributing changes to code · {{ comparison.method_changes|join(', ') }}</p>{% endif %}
+<p>Experimental adoption · {{ comparison.adoption|join(' → ') }}</p>
 {% set risk = comparison.risk_drift %}
 {% set policy = comparison.policy_drift %}
 {% set findings = comparison.findings_drift %}

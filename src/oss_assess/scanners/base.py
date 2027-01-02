@@ -70,14 +70,18 @@ def relativize_repo_path(raw_path: str, repo_dir: Path | None) -> str:
                 rest = value[len(prefix) :]
                 if not rest or rest[0] in ("/", "\\"):
                     rel = rest.lstrip("/\\")
-                    return rel or value
+                    normalized = rel.replace("\\", "/")
+                    return "<external-path>" if ".." in normalized.split("/") else normalized or "."
         candidate = Path(value)
         if candidate.is_absolute():
             try:
                 return candidate.resolve().relative_to(resolved_repo).as_posix()
             except (OSError, ValueError):
                 pass
-    return value
+    normalized = value.replace("\\", "/")
+    if normalized.startswith("/") or normalized[1:3] == ":/" or ".." in normalized.split("/"):
+        return "<external-path>"
+    return normalized
 
 
 def sanitize_reference_url(raw_url: Any) -> str:

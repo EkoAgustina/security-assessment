@@ -107,9 +107,7 @@ class AssessmentStore:
             if not aid:
                 continue
             try:
-                sbom_path = ensure_within_base(
-                    self.sboms_dir / f"{aid}.cdx.json", self.sboms_dir
-                )
+                sbom_path = ensure_within_base(self.sboms_dir / f"{aid}.cdx.json", self.sboms_dir)
             except SecurityError:
                 continue
             if sbom_path.is_file():
@@ -125,11 +123,21 @@ class AssessmentStore:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            conn.execute("""CREATE TABLE IF NOT EXISTS review_events(
+                id INTEGER PRIMARY KEY,
+                assessment_id TEXT NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
+                fingerprint TEXT NOT NULL, action TEXT NOT NULL,
+                reviewer TEXT NOT NULL, reason TEXT NOT NULL,
+                created_utc TEXT NOT NULL, expires_utc TEXT NOT NULL)""")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS review_lookup ON review_events(assessment_id,id)"
+            )
             self._ensure_columns(
                 conn,
                 "assessments",
                 {
                     "base_ref": "TEXT",
+                    "schema_version": "INTEGER NOT NULL DEFAULT 1",
                     "verdict_label": "TEXT NOT NULL DEFAULT ''",
                     "is_partial_score": "INTEGER NOT NULL DEFAULT 0",
                     "score_breakdown_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -148,12 +156,8 @@ class AssessmentStore:
             )
 
     @staticmethod
-    def _ensure_columns(
-        conn: sqlite3.Connection, table: str, required: dict[str, str]
-    ) -> None:
-        existing = {
-            row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
-        }
+    def _ensure_columns(conn: sqlite3.Connection, table: str, required: dict[str, str]) -> None:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         for col_name, col_def in required.items():
             if col_name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
@@ -288,7 +292,7 @@ class AssessmentStore:
                     risk_level = ?,
                     verdict_label = ?,
                     is_partial_score = ?,
-                    coverage_complete = ?,
+                    schema_version = 2, coverage_complete = ?,
                     summary_note = ?,
                     total_findings = ?,
                     severity_counts_json = ?,
@@ -370,7 +374,43 @@ class AssessmentStore:
             parsed_findings.append(f_dict)
         data["scanner_runs"] = parsed_runs
         data["findings"] = parsed_findings
+        baseline = data["repo_profile"].get("observations", {}).get("assessment")
+        if baseline:
+            from oss_assess.reviews import applied_view
+
+            with self._connect() as conn:
+                events = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM review_events WHERE assessment_id=? ORDER BY id",
+                        (assessment_id,),
+                    )
+                ]
+            applied_view(data, baseline, events)
         return data
+
+    def record_review(self, assessment_id, fingerprint, action, reviewer, reason, days):
+        from oss_assess.contextual import MODEL
+        from oss_assess.reviews import make_event
+
+        item = self.get_assessment(assessment_id)
+        if not item or item["status"] != "DONE" or "contextual" not in item:
+            raise ValueError("Assessment not available")
+        if item["contextual"].get("model_version") != MODEL:
+            raise ValueError("New assessment required for this model")
+        if not any(
+            f["metadata"].get("context", {}).get("fingerprint") == fingerprint
+            for f in item["findings"]
+        ):
+            raise ValueError("Unknown evidence")
+        values = make_event(action, reviewer, reason, days)
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO review_events
+            (assessment_id,fingerprint,action,reviewer,reason,created_utc,expires_utc)
+            VALUES (?,?,?,?,?,?,?)""",
+                (assessment_id, fingerprint, *values),
+            )
 
     def delete_assessment(self, assessment_id: str) -> bool:
         with self._connect() as conn:

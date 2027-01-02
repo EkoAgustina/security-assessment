@@ -51,8 +51,11 @@ def build_git_clone_args(git_binary: str, repo: ParsedRepo, dest_dir: Path) -> l
     args = [
         git_binary,
         "clone",
-        "--depth",
-        "1",
+        *(
+            []
+            if repo.history == "full"
+            else ["--depth", "100" if repo.history == "recent" else "1"]
+        ),
         "--single-branch",
         "--no-recurse-submodules",
         "--config",
@@ -98,9 +101,7 @@ def clone_repository(
     )
     if result.timed_out:
         cleanup_clone_dir(safe_dest, settings.clones_dir)
-        raise CollectionError(
-            f"git clone exceeded timeout ({settings.clone_timeout_seconds}s)."
-        )
+        raise CollectionError(f"git clone exceeded timeout ({settings.clone_timeout_seconds}s).")
     if result.not_found or result.error_message:
         cleanup_clone_dir(safe_dest, settings.clones_dir)
         raise CollectionError(result.error_message or "Failed to execute git clone.")
@@ -196,20 +197,40 @@ def inspect_repository(repo_dir: Path, *, max_files_scanned: int = 50000) -> Rep
     ecosystems: set[str] = set()
     workflow_files: list[str] = []
     iac_files: list[str] = []
+    from oss_assess.contextual import BUILD
+    from oss_assess.coverage import LANG
+
+    languages = {}
+    oversized = 0
+    roots = {}
+    entries = []
     file_count = 0
 
     for current_dir, dirnames, filenames in os_walk_safe(resolved_root):
         dirnames[:] = [d for d in dirnames if d not in {".git", "node_modules"}]
         current_path = Path(current_dir)
-        for filename in filenames:
+        dirnames.sort()
+        for filename in sorted(filenames):
             file_count += 1
             if file_count > max_files_scanned:
                 break
             ecosystem = LOCKFILE_ECOSYSTEMS.get(filename)
-            if ecosystem:
-                ecosystems.add(ecosystem)
             full_path = current_path / filename
             rel_path = full_path.relative_to(resolved_root).as_posix()
+            if full_path.is_symlink():
+                continue
+            if ecosystem:
+                ecosystems.add(ecosystem)
+                roots.setdefault(ecosystem.lower(), set()).add(
+                    current_path.relative_to(resolved_root).as_posix()
+                )
+            if filename.lower() in BUILD:
+                entries.append(rel_path)
+            lang = LANG.get(full_path.suffix.lower())
+            if lang:
+                languages[lang] = languages.get(lang, 0) + 1
+                if full_path.stat().st_size > 1000000:
+                    oversized += 1
             if rel_path.startswith(".github/workflows/") and rel_path.endswith((".yml", ".yaml")):
                 workflow_files.append(rel_path)
             elif _is_iac_file(rel_path, filename, full_path):
@@ -220,6 +241,14 @@ def inspect_repository(repo_dir: Path, *, max_files_scanned: int = 50000) -> Rep
     workflow_files.sort()
     iac_files.sort()
     return RepoProfile(
+        observations={
+            "inventory_truncated": file_count > max_files_scanned,
+            "languages": languages,
+            "oversized": oversized,
+            "package_roots": {k: sorted(v) for k, v in roots.items()},
+            "entry_files": entries[:128],
+            "entry_inventory_truncated": len(set(entries + workflow_files)) > 128,
+        },
         has_git_dir=(resolved_root / ".git").is_dir(),
         has_github_workflows=bool(workflow_files),
         workflow_files=workflow_files,

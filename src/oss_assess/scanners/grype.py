@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
@@ -96,32 +97,30 @@ def _extract_grype_cvss(
 
 
 def parse_grype_json(
-    raw_output: str, *, repo_dir: Path | None = None
+    raw_output: str, *, repo_dir: Path | None = None, scoped: bool = False
 ) -> list[NormalizedFinding]:
     """Parse Grype JSON output with per-(vuln_id, pkg_name) deduplication."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty scanner output")
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
         raise ValueError("Grype JSON output must be an object.")
 
+    if "matches" not in payload or payload["matches"] is None:
+        raise ValueError("Missing required matches")
     matches = payload.get("matches")
-    if matches is None:
-        return []
     if not isinstance(matches, list):
         raise ValueError("Grype JSON 'matches' field must be an array.")
 
-    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    merged: dict[tuple, dict[str, Any]] = {}
 
     for match in matches:
         if not isinstance(match, dict):
             continue
         vuln = match.get("vulnerability") if isinstance(match.get("vulnerability"), dict) else {}
         artifact = match.get("artifact") if isinstance(match.get("artifact"), dict) else {}
-        related = [
-            r for r in (match.get("relatedVulnerabilities") or []) if isinstance(r, dict)
-        ]
+        related = [r for r in (match.get("relatedVulnerabilities") or []) if isinstance(r, dict)]
 
         vuln_id = str(vuln.get("id") or "GRYPE-UNKNOWN").strip()
         pkg_name = str(artifact.get("name") or "unknown").strip()
@@ -162,7 +161,11 @@ def parse_grype_json(
         description = _compact(str(vuln.get("description") or vuln_id), 300)
         reference_url = sanitize_reference_url(vuln.get("dataSource"))
 
-        key = (vuln_id, pkg_name)
+        key = (
+            (vuln_id, pkg_name, ecosystem, pkg_version, tuple(sorted(source_paths)))
+            if scoped
+            else (vuln_id, pkg_name)
+        )
         bucket = merged.get(key)
         if bucket is None:
             merged[key] = {
@@ -197,7 +200,8 @@ def parse_grype_json(
                 bucket["reference_url"] = reference_url
 
     findings: list[NormalizedFinding] = []
-    for bucket in merged.values():
+    for key, bucket in merged.items():
+        suffix = "@" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24] if scoped else ""
         vuln_id = bucket["vuln_id"]
         pkg_name = bucket["pkg_name"]
         ecosystem = bucket["ecosystem"]
@@ -243,7 +247,7 @@ def parse_grype_json(
 
         findings.append(
             NormalizedFinding(
-                finding_id=f"grype:{vuln_id}:{pkg_name}",
+                finding_id=f"grype:{vuln_id}:{pkg_name}{suffix}",
                 scanner="grype",
                 severity=bucket["severity"],
                 category="dependency-vulnerability",
@@ -416,7 +420,11 @@ class GrypeAdapter(ScannerAdapter):
             if failure is not None:
                 return failure
 
-            if cmd_result.returncode != 0:
+            if (
+                cmd_result.returncode != 0
+                and not report_file.is_file()
+                and not cmd_result.stdout.strip()
+            ):
                 detail = sanitize_error_tail(
                     cmd_result.stderr,
                     cmd_result.stdout,
@@ -464,7 +472,29 @@ class GrypeAdapter(ScannerAdapter):
                 raw_json = cmd_result.stdout
 
             try:
-                findings = parse_grype_json(raw_json, repo_dir=safe_repo_dir)
+                payload = json.loads(raw_json)
+                findings = parse_grype_json(raw_json, repo_dir=safe_repo_dir, scoped=True)
+                partial = bool(
+                    cmd_result.returncode != 0
+                    or payload.get("errors")
+                    or any(
+                        not isinstance(row, dict)
+                        or not isinstance(row.get("artifact"), dict)
+                        or not row["artifact"].get("name")
+                        or not isinstance(row.get("vulnerability"), dict)
+                        or not row["vulnerability"].get("id")
+                        for row in payload["matches"]
+                    )
+                )
+                if partial:
+                    return self.make_result(
+                        status=ScannerStatus.ERROR,
+                        findings=findings,
+                        reason="Incomplete Grype output",
+                        details={"partial": True, "scan_mode": scan_mode},
+                        started_at=started_at,
+                        binary_version=version,
+                    )
             except (json.JSONDecodeError, ValueError) as exc:
                 return self.make_result(
                     status=ScannerStatus.ERROR,

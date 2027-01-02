@@ -1,6 +1,13 @@
 # Risk Scoring Methodology
 
-OSS Security Assessment uses a deterministic, transparent, **Multi-Domain Probabilistic Risk Model** to convert heterogeneous static-analysis findings into a calibrated `0–100` risk score and qualitative verdict. The design avoids linear score inflation (where dozens of low-confidence lint warnings or capability signals overwhelm genuine critical vulnerabilities) while preserving strict fail-safe honesty when scanner coverage is incomplete.
+The original risk score is a heuristic priority index. The calculations below describe the legacy model. Correlated alerts and incomplete coverage limit its interpretation. Neither score is a calibrated estimate of compromise.
+
+## Contextual preview
+
+The preview preserves the legacy score and active policy. It assigns separate evidence to each observation. Points equal 100 times normalized impact, confidence weight and exposure weight. The largest contribution per cluster enters its domain. Within each domain add the largest three using weights 1, 0.20 and 0.10 and limit the sum to 100. Combine the three largest domain values using weights 1, 0.15 and 0.05. Cap at 69 unless strong critical evidence is present, then cap at 100. Inspect the uncapped value as well. More than three independent problems in a domain can be underrepresented. The cap can obscure differences.
+
+The adoption decision prioritizes confirmed high or critical blockers, required coverage gaps, then unresolved reviews. Only the remaining cases are eligible for another evaluation step. Review events affect the experimental view. See [implementation status](IMPLEMENTATION_PROGRESS.md) for validation and limits.
+
 
 ---
 

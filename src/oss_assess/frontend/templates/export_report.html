@@ -168,6 +168,7 @@
 </head>
 <body>
   <div class="report-wrap">
+    {% include 'context.html' %}
     <section class="card">
       <h1>OSS Security Assessment Report</h1>
       <p class="muted">Self-contained static security assessment executive report &middot; Target repository code was never executed.</p>
@@ -437,6 +438,11 @@
               <strong>{{ f.title }}</strong>
               {% if f.description and not f.title.endswith(f.description) %}
                 <div class="muted">{{ f.description }}</div>
+              {% endif %}
+              {% if meta.get("context") %}
+                {% set ev = meta.context %}
+                <p>{{ ev.classification }} · {{ ev.effective_severity }} · {{ ev.points }} pts · {{ ev.reason_codes | join(', ') }}
+                {% if f.notification_suppressed %} · Reminder muted{% endif %}</p>
               {% endif %}
               {% if f.evidence %}
                 <div class="evidence">{{ f.evidence }}</div>

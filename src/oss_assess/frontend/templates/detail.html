@@ -28,7 +28,7 @@
         {% endif %}
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/sarif">Export SARIF</a>
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/html?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export HTML</a>
-        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json">Export JSON</a>
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export JSON</a>
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/markdown?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export Markdown</a>
         <form
           method="post"
@@ -100,8 +100,35 @@
         </div>
       </div>
     {% else %}
+      {% include 'context.html' %}
+      {% if assessment.contextual and assessment.findings %}
+      <details class="card" id="review">
+        <summary>Review one finding on this snapshot</summary>
+        <p>Local aliases are not authenticated. Suppress mutes review reminders only. Accepting risk keeps its points. Neither changes the active policy.</p>
+        <form method="post" action="/assessments/{{ assessment.id }}/reviews">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>Finding
+          <select name="fingerprint" required>
+            <option value="">Select a finding</option>
+            {% for finding in assessment.findings if finding.metadata.context %}
+            {% set e = finding.metadata.context %}
+            <option value="{{ e.fingerprint }}">{{ e.fingerprint[:12] }} · {{ finding.scanner }} · {{ finding.file_path }} · {{ finding.title[:60] }}</option>
+            {% endfor %}
+          </select></label>
+          <label>Decision <select name="action" required><option value="">Choose</option>
+            {% for v in ['CONFIRMED','FALSE_POSITIVE','ACCEPTED_RISK','SUPPRESS','REOPEN','REVOKE'] %}<option>{{ v }}</option>{% endfor %}
+          </select></label>
+          <label>Reason <select name="reason" required><option value="">Choose</option>
+            {% for v in ['manual_inspection','documented_behavior','duplicate','approved_exception','changed_evidence','correction'] %}<option>{{ v }}</option>{% endfor %}
+          </select></label>
+          <label>Local alias (no secrets) <input name="reviewer" required maxlength="24" pattern="[a-zA-Z0-9_.\-]+"></label>
+          <label>Days until expiry <input type="number" name="days" min="1" max="365" value="30"></label>
+          <button type="submit" class="btn">Record review</button>
+        </form>
+      </details>
+      {% endif %}
       <div class="verdict-box verdict-{{ assessment.risk_level|lower }}">
-        <div class="verdict-label">Assessment Verdict</div>
+        <div class="verdict-label">Assessment Verdict{% if assessment.contextual %} · Legacy index{% endif %}</div>
         <div class="verdict-title">{{ assessment.verdict_label }}</div>
         {% if assessment.summary_note %}
         <div class="verdict-note">{{ assessment.summary_note }}</div>
@@ -537,6 +564,13 @@
               <td>
                 <div class="finding-title-row">
                   <strong>{{ f.title }}</strong>
+                  {% if meta.context %}
+                  {% set e = meta.context %}
+                  <small>{{ e.fingerprint[:12] }} · {{ e.classification }} · {{ e.effective_severity }} · {{ e.points }} pts · {{ e.file_role }} · {{ e.reason_codes | join(', ') }}  · {{ e.syntax_context }} · {{ e.vendor_status }} · {{ e.reachability }} · {{ e.occurrence_count }} in group {{ e.cluster_id[:12] }}
+                  {% if f.notification_suppressed %} · Reminder muted{% endif %}
+                  {% if f.risk_accepted %} · Risk accepted{% endif %}
+                  {% if e.requires_review and not f.notification_suppressed %} · Review needed{% endif %}</small>
+                  {% endif %}
                   {% if meta.get('possible_placeholder') %}
                     <span class="badge badge-neutral">Likely placeholder / fixture</span>
                   {% endif %}

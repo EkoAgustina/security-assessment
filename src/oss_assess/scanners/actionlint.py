@@ -25,6 +25,7 @@ from oss_assess.scanners.base import (
     relativize_repo_path,
     sanitize_error_tail,
 )
+from oss_assess.scanners.integrity import incomplete
 from oss_assess.security import ensure_within_base, sanitize_env
 from oss_assess.subprocess_runner import SafeSubprocessRunner, resolve_binary
 
@@ -35,7 +36,7 @@ def parse_actionlint_json(
     """Parse output JSON actionlint ke skema temuan tunggal."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty actionlint report")
     payload = json.loads(stripped)
     if payload is None:
         return []
@@ -158,7 +159,7 @@ class ActionlintAdapter(ScannerAdapter):
         if failure is not None:
             return failure
 
-        if cmd_result.returncode not in (0, 1):
+        if cmd_result.returncode not in (0, 1) and not cmd_result.stdout.strip():
             detail = sanitize_error_tail(
                 cmd_result.stderr,
                 cmd_result.stdout,
@@ -188,6 +189,22 @@ class ActionlintAdapter(ScannerAdapter):
                 started_at=started_at,
             )
 
+        if (
+            cmd_result.returncode not in (0, 1)
+            or (cmd_result.returncode == 1 and not findings)
+            or incomplete(self.name, json.loads(cmd_result.stdout))
+        ):
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                reason="Incomplete or inconsistent scanner report",
+                findings=findings,
+                details={"partial": True},
+                binary_path=binary_path,
+                binary_version=version,
+                duration_ms=cmd_result.duration_ms,
+                truncated_output=cmd_result.truncated,
+                started_at=started_at,
+            )
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,

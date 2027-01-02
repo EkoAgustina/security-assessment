@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -55,6 +55,21 @@ class RiskLevel(StrEnum):
 class ParsedRepo(BaseModel):
     owner: str
     repo: str
+    usage: Literal[
+        "source_review",
+        "build_from_source",
+        "library_integration",
+        "release_binary",
+        "ci_execution",
+        "unspecified",
+    ] = "unspecified"
+    history: Literal["snapshot", "recent", "full"] = "snapshot"
+    artifact: str = Field("", max_length=200, pattern=r"^[a-zA-Z0-9_.+ -]*$")
+    target_platform: Literal["", "linux", "windows", "macos"] = ""
+    target_arch: Literal["", "amd64", "arm64", "386"] = ""
+    target_format: Literal[
+        "", "zip", "tar.gz", "tgz", "tar.xz", "exe", "dmg", "deb", "rpm", "msi"
+    ] = ""
     clone_url: str
     display_url: str
     ref: str | None = None
@@ -62,6 +77,7 @@ class ParsedRepo(BaseModel):
 
 
 class RepoProfile(BaseModel):
+    observations: dict[str, Any] = Field(default_factory=dict)
     has_git_dir: bool = False
     has_github_workflows: bool = False
     workflow_files: list[str] = Field(default_factory=list)
@@ -119,7 +135,33 @@ class ScannerRunResult(BaseModel):
     finished_at: str = Field(default_factory=utc_now_iso)
 
 
+class Evidence(BaseModel):
+    usage_profile: str = "unspecified"
+    impact: float = Field(0, ge=0, le=1)
+    impact_source: str = "unknown"
+    confidence_weight: float = Field(0, ge=0, le=1)
+    exposure_weight: float = Field(0, ge=0, le=1)
+    original_severity: Severity
+    effective_severity: Severity
+    evidence_strength: Literal["WEAK", "MODERATE", "STRONG"]
+    classification: str
+    file_role: str
+    syntax_context: str = "UNKNOWN"
+    vendor_status: str = "UNKNOWN"
+    reachability: str = "UNKNOWN"
+    exposure: str = "UNKNOWN"
+    fingerprint: str
+    cluster_id: str
+    occurrence_count: int = 1
+    sources: list[str] = Field(default_factory=list)
+    requires_review: bool
+    eligible_for_critical_gate: bool
+    reason_codes: list[str]
+    points: float
+
+
 class RiskSummary(BaseModel):
+    trace: dict[str, Any] = Field(default_factory=dict)
     risk_score: int = 0
     risk_level: RiskLevel = RiskLevel.INCOMPLETE
     verdict_label: str = "Incomplete — Manual Review Required"

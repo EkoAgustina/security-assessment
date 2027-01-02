@@ -55,6 +55,7 @@ class AppSettings:
     default_policy: str = "standard"
     github_token: str | None = field(default=None, repr=False)
     start_worker: bool = True
+    contextual_enabled: bool = True
 
     def __post_init__(self) -> None:
         resolved = self.data_dir.expanduser().resolve()
@@ -66,6 +67,8 @@ class AppSettings:
 
     @property
     def db_path(self) -> Path:
+        if os.environ.get("OSS_ASSESS_PREVIEW") == "1":
+            return self.data_dir / "assessments-preview.db"
         return self.data_dir / "assessments.db"
 
     @property
@@ -111,6 +114,7 @@ class AppSettings:
         default_policy = raw_policy if raw_policy in VALID_POLICY_PROFILES else "standard"
         return cls(
             data_dir=data_dir,
+            contextual_enabled=os.environ.get("OSS_ASSESS_CONTEXTUAL", "1") != "0",
             clone_timeout_seconds=_parse_int_env("OSS_ASSESS_CLONE_TIMEOUT_SECONDS", 120, 10, 600),
             scanner_timeout_seconds=_parse_int_env(
                 "OSS_ASSESS_SCANNER_TIMEOUT_SECONDS", 120, 10, 600

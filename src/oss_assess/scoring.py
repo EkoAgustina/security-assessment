@@ -325,8 +325,15 @@ def _deduplicate_dependency_entries(
     return [entries[i] for i in selected_indices]
 
 
-def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
+def calculate_risk_summary(
+    runs: Sequence[ScannerRunResult],
+    *,
+    volume_decay: float = VOLUME_DECAY_LAMBDA,
+    likelihood_scale=None,
+) -> RiskSummary:
     """Compute Multi-Domain Probabilistic Risk Score with honest coverage and evidence gates."""
+    if not 0 <= volume_decay <= 1:
+        raise ValueError("Invalid volume decay")
     severity_counts = {sev.value: 0 for sev in Severity}
     status_counts = {status.value: 0 for status in ScannerStatus}
     domain_entries: dict[str, list[tuple[NormalizedFinding, float, float, float, str]]] = {}
@@ -351,6 +358,11 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
 
             impact, impact_source = _compute_finding_impact(finding)
             likelihood = _compute_finding_likelihood(finding)
+            if likelihood_scale is not None:
+                scale = likelihood_scale(finding)
+                if not 0 <= scale <= 1:
+                    raise ValueError("Invalid likelihood scale")
+                likelihood *= scale
             risk_i = impact * likelihood
 
             if finding.severity in {Severity.CRITICAL, Severity.HIGH} and likelihood >= 0.35:
@@ -389,9 +401,7 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         peak_risk = sorted_risks[0]
         effective_cap = min(ceiling, peak_risk + cfg.delta)
         if len(sorted_risks) > 1:
-            amplification = 1.0 - math.prod(
-                1.0 - VOLUME_DECAY_LAMBDA * r_k for r_k in sorted_risks[1:]
-            )
+            amplification = 1.0 - math.prod(1.0 - volume_decay * r_k for r_k in sorted_risks[1:])
         else:
             amplification = 0.0
         domain_risk = min(ceiling, peak_risk + max(0.0, effective_cap - peak_risk) * amplification)
@@ -443,9 +453,7 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         }
         score_breakdown.append(row_data)
 
-    score_breakdown.sort(
-        key=lambda row: (-float(row["domain_risk_pct"]), str(row["label"]))
-    )
+    score_breakdown.sort(key=lambda row: (-float(row["domain_risk_pct"]), str(row["label"])))
 
     if domain_risks:
         total_risk_prob = 1.0 - math.prod(1.0 - r_d for r_d in domain_risks)
@@ -479,7 +487,11 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         base_verdict = "Low Risk"
     elif coverage_complete:
         risk_level = RiskLevel.NONE
-        base_verdict = "No Findings (Full Coverage)"
+        base_verdict = (
+            "Informational findings (Full Coverage)"
+            if total_findings
+            else "No Findings (Full Coverage)"
+        )
     else:
         risk_level = RiskLevel.INCOMPLETE
         base_verdict = "Incomplete — Manual Review Required"
@@ -512,6 +524,18 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         note = f"All scanners completed with {total_findings} unique finding(s)."
 
     return RiskSummary(
+        trace={
+            "model_version": "legacy_v1",
+            "before_cap": raw_score,
+            "unrounded": 100.0 * total_risk_prob if domain_risks else 0.0,
+            "cap": 100 if has_critical_finding else 69 if has_serious_signal else 44,
+            "gate": "critical"
+            if has_critical_finding
+            else "serious"
+            if has_serious_signal
+            else "limited",
+            "after_cap": capped_score,
+        },
         risk_score=capped_score,
         risk_level=risk_level,
         verdict_label=verdict_label,

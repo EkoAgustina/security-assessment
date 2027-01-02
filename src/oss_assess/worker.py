@@ -61,8 +61,7 @@ def execute_assessment_pipeline(
     base_clone_dir = settings.clones_dir / f"{assessment_id}_base"
     extra_secrets = (settings.github_token,) if settings.github_token else ()
     needs_base_clone = bool(repo.base_ref) and any(
-        adapter.name == "malcontent-diff"
-        and (selected_set is None or adapter.name in selected_set)
+        adapter.name == "malcontent-diff" and (selected_set is None or adapter.name in selected_set)
         for adapter in active_scanners
     )
 
@@ -92,6 +91,13 @@ def execute_assessment_pipeline(
             stage="Inspecting ecosystems & commit SHA",
         )
         profile = inspector(cloned_path)
+        from oss_assess.coverage import history
+
+        profile.observations["history"] = history(cloned_path, settings, active_runner, repo)
+        if repo.base_ref and base_cloned_path:
+            profile.observations["base_history"] = history(
+                base_cloned_path, settings, active_runner, base_repo
+            )
         if not profile.commit_sha:
             try:
                 profile.commit_sha = get_repo_commit_sha(
@@ -160,7 +166,20 @@ def execute_assessment_pipeline(
             status=JobStatus.RUNNING,
             stage="Finalizing & calculating risk score",
         )
+        from oss_assess.contextual import annotate, evaluate
+        from oss_assess.coverage import collect
+
+        coverage = collect(cloned_path, profile, repo, results, settings, active_runner)
+        findings = [f for run in results for f in run.findings]
+        if settings.contextual_enabled:
+            annotate(cloned_path, repo, profile, findings, settings.data_dir)
+            profile.observations["assessment"] = evaluate(
+                findings, coverage, repo.usage, ruleset=profile.observations["ruleset_version"]
+            )
+        else:
+            profile.observations["shadow_disabled"] = True
         summary = calculate_risk_summary(results)
+        profile.observations["legacy_trace"] = summary.trace
         store.save_results(
             assessment_id,
             repo_profile=profile,
@@ -211,7 +230,17 @@ def _run_single_scanner(
     settings: AppSettings,
 ) -> ScannerRunResult:
     try:
-        return adapter.run(repo_dir, repo, profile, runner, settings)
+        result = adapter.run(repo_dir, repo, profile, runner, settings)
+        if result.status == ScannerStatus.FINDINGS and not result.findings:
+            result.details["partial"] = True
+        if result.status == ScannerStatus.PASS and result.findings:
+            result.status = ScannerStatus.FINDINGS
+        if result.truncated_output or result.details.get("partial"):
+            result.details["partial"] = True
+            if result.status in {ScannerStatus.PASS, ScannerStatus.FINDINGS}:
+                result.status = ScannerStatus.ERROR
+                result.reason = "Incomplete scanner output. Any available findings are retained."
+        return result
     except Exception as exc:
         extra_secrets = (settings.github_token,) if settings.github_token else ()
         return ScannerRunResult(

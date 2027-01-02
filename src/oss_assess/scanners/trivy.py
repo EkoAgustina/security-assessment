@@ -26,6 +26,7 @@ from oss_assess.scanners.base import (
     sanitize_error_tail,
     sanitize_reference_url,
 )
+from oss_assess.scanners.integrity import incomplete
 from oss_assess.security import ensure_within_base, redact_secrets, sanitize_env
 from oss_assess.subprocess_runner import SafeSubprocessRunner, resolve_binary
 
@@ -56,20 +57,16 @@ def _compact(text: str, repo_dir: Path | None, limit: int = 320) -> str:
     return cleaned
 
 
-def parse_trivy_json(
-    raw_output: str, *, repo_dir: Path | None = None
-) -> list[NormalizedFinding]:
+def parse_trivy_json(raw_output: str, *, repo_dir: Path | None = None) -> list[NormalizedFinding]:
     """Parse Trivy `fs --scanners misconfig` JSON output into normalized findings."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Missing Trivy output")
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
         raise ValueError("Trivy JSON output must be an object.")
 
     results = payload.get("Results")
-    if not results:
-        return []
     if not isinstance(results, list):
         raise ValueError("Trivy JSON 'Results' field must be an array.")
 
@@ -319,7 +316,11 @@ class TrivyAdapter(ScannerAdapter):
             if failure is not None:
                 return failure
 
-            if cmd_result.returncode != 0:
+            if (
+                cmd_result.returncode != 0
+                and not report_file.is_file()
+                and not cmd_result.stdout.strip()
+            ):
                 detail = sanitize_error_tail(
                     cmd_result.stderr,
                     cmd_result.stdout,
@@ -379,6 +380,18 @@ class TrivyAdapter(ScannerAdapter):
                     started_at=started_at,
                 )
 
+        if cmd_result.returncode != 0 or incomplete(self.name, json.loads(raw_json)):
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                reason="Incomplete or inconsistent scanner report",
+                findings=findings,
+                details={"partial": True},
+                binary_path=binary_path,
+                binary_version=version,
+                duration_ms=cmd_result.duration_ms,
+                truncated_output=cmd_result.truncated,
+                started_at=started_at,
+            )
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,

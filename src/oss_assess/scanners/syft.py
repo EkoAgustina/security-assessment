@@ -79,10 +79,12 @@ def parse_syft_cyclonedx_json(raw_output: str) -> dict[str, Any]:
 
     bom_format = str(payload.get("bomFormat") or "").strip()
     components = payload.get("components")
-    if bom_format != "CycloneDX" and not isinstance(components, list):
+    if bom_format != "CycloneDX" or not isinstance(components, list):
         raise ValueError("Input JSON is not a valid CycloneDX SBOM.")
 
-    comp_list = [c for c in (components or []) if isinstance(c, dict)]
+    if not all(isinstance(c, dict) and c.get("name") for c in components):
+        raise ValueError("Malformed CycloneDX component.")
+    comp_list = components
     eco_counter: Counter[str] = Counter()
     lic_counter: Counter[str] = Counter()
     for comp in comp_list:

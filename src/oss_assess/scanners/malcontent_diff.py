@@ -26,6 +26,7 @@ from oss_assess.scanners.base import (
     sanitize_error_tail,
     sanitize_reference_url,
 )
+from oss_assess.scanners.integrity import incomplete
 from oss_assess.security import ensure_within_base, redact_secrets, sanitize_env
 from oss_assess.subprocess_runner import SafeSubprocessRunner, resolve_binary
 
@@ -94,13 +95,13 @@ def parse_malcontent_diff_json(
     """Parse `mal diff --format json` output (`Diff.Added` & `Diff.Modified`)."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty scanner output")
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
         raise ValueError("Malcontent diff JSON output must be an object.")
 
     diff_obj = payload.get("Diff")
-    if not diff_obj:
+    if not payload:
         return []
     if not isinstance(diff_obj, dict):
         raise ValueError("Malcontent diff JSON 'Diff' field must be an object.")
@@ -147,9 +148,7 @@ def parse_malcontent_diff_json(
                 if desc and desc not in behavior_descs:
                     behavior_descs.append(desc)
                 if not ref_url:
-                    ref_url = sanitize_reference_url(
-                        beh.get("ReferenceURL") or beh.get("RuleURL")
-                    )
+                    ref_url = sanitize_reference_url(beh.get("ReferenceURL") or beh.get("RuleURL"))
 
             if best_sev is None:
                 continue
@@ -340,7 +339,7 @@ class MalcontentDiffAdapter(ScannerAdapter):
         if failure is not None:
             return failure
 
-        if cmd_result.returncode != 0:
+        if cmd_result.returncode != 0 and not cmd_result.stdout.strip():
             detail = sanitize_error_tail(
                 cmd_result.stderr,
                 cmd_result.stdout,
@@ -386,6 +385,18 @@ class MalcontentDiffAdapter(ScannerAdapter):
                 started_at=started_at,
             )
 
+        if cmd_result.returncode != 0 or incomplete(self.name, json.loads(cmd_result.stdout)):
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                reason="Incomplete or inconsistent scanner report",
+                findings=findings,
+                details={"partial": True},
+                binary_path=binary_path,
+                binary_version=version,
+                duration_ms=cmd_result.duration_ms,
+                truncated_output=cmd_result.truncated,
+                started_at=started_at,
+            )
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,

@@ -22,6 +22,7 @@ from oss_assess.models import (
     utc_now_iso,
 )
 from oss_assess.scanners.base import ScannerAdapter, sanitize_error_tail
+from oss_assess.scanners.integrity import incomplete
 from oss_assess.security import sanitize_env
 from oss_assess.subprocess_runner import SafeSubprocessRunner, resolve_binary
 
@@ -164,7 +165,7 @@ class ScorecardAdapter(ScannerAdapter):
         if failure is not None:
             return failure
 
-        if cmd_result.returncode != 0:
+        if cmd_result.returncode != 0 and not cmd_result.stdout.strip():
             detail = sanitize_error_tail(
                 cmd_result.stderr,
                 cmd_result.stdout,
@@ -195,6 +196,18 @@ class ScorecardAdapter(ScannerAdapter):
             )
 
         score_note = f"Overall score: {overall_score}/10." if overall_score is not None else ""
+        if cmd_result.returncode != 0 or incomplete(self.name, json.loads(cmd_result.stdout)):
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                reason="Incomplete or inconsistent scanner report",
+                findings=findings,
+                details={"partial": True},
+                binary_path=binary_path,
+                binary_version=version,
+                duration_ms=cmd_result.duration_ms,
+                truncated_output=cmd_result.truncated,
+                started_at=started_at,
+            )
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,

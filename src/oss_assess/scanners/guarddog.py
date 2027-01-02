@@ -23,6 +23,7 @@ from oss_assess.scanners.base import (
     relativize_repo_path,
     sanitize_error_tail,
 )
+from oss_assess.scanners.integrity import incomplete
 from oss_assess.security import ensure_within_base, redact_secrets, sanitize_env
 from oss_assess.subprocess_runner import SafeSubprocessRunner, resolve_binary
 
@@ -84,14 +85,14 @@ def parse_guarddog_json(
     """Parse GuardDog `--output-format=json` results for a single ecosystem."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty scanner output")
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
         raise ValueError("GuardDog JSON output must be an object.")
 
+    if "results" not in payload or payload["results"] is None:
+        raise ValueError("Missing required results")
     results = payload.get("results")
-    if not results:
-        return []
     if not isinstance(results, dict):
         raise ValueError("GuardDog JSON 'results' field must be an object.")
 
@@ -221,20 +222,32 @@ class GuardDogAdapter(ScannerAdapter):
         total_duration_ms = 0
         any_truncated = False
 
+        roots = profile.observations.get("package_roots", {})
+        jobs = []
+        unknown = [eco for eco in ecosystems if not roots.get(eco)]
         for eco in ecosystems:
+            selected = []
+            for name in sorted(roots.get(eco, ["."]), key=lambda s: (len(Path(s).parts), s)):
+                package = ensure_within_base(safe_repo_dir / name, safe_repo_dir, allow_equal=True)
+                if not any(package.is_relative_to(prev) for prev in selected):
+                    selected.append(package)
+                    jobs.append((eco, package))
+                    if len(jobs) > 64:
+                        break
+        for eco, package in jobs[:64]:
             args = [
                 binary_path,
                 eco,
                 "scan",
                 "--output-format=json",
                 "--",
-                str(safe_repo_dir),
+                str(package),
             ]
             cmd_result = runner.run(
                 args,
                 env=clean_env,
                 timeout=settings.scanner_timeout_seconds,
-                cwd=safe_repo_dir,
+                cwd=package,
             )
             total_duration_ms += cmd_result.duration_ms
             any_truncated = any_truncated or cmd_result.truncated
@@ -246,9 +259,11 @@ class GuardDogAdapter(ScannerAdapter):
                 started_at=started_at,
             )
             if failure is not None:
+                failure.findings = all_findings
+                failure.details["partial"] = True
                 return failure
 
-            if cmd_result.returncode not in (0, 1):
+            if cmd_result.returncode not in (0, 1) and not cmd_result.stdout.strip():
                 detail = sanitize_error_tail(
                     cmd_result.stderr,
                     cmd_result.stdout,
@@ -257,6 +272,8 @@ class GuardDogAdapter(ScannerAdapter):
                 )
                 return self.make_result(
                     status=ScannerStatus.ERROR,
+                    findings=all_findings,
+                    details={"partial": True},
                     reason=f"GuardDog ({eco}) failed ({detail})",
                     binary_path=binary_path,
                     binary_version=version,
@@ -268,6 +285,8 @@ class GuardDogAdapter(ScannerAdapter):
             if cmd_result.truncated:
                 return self.make_result(
                     status=ScannerStatus.ERROR,
+                    findings=all_findings,
+                    details={"partial": True},
                     reason=f"GuardDog ({eco}) output was truncated due to memory limits.",
                     binary_path=binary_path,
                     binary_version=version,
@@ -280,11 +299,13 @@ class GuardDogAdapter(ScannerAdapter):
                 eco_findings = parse_guarddog_json(
                     cmd_result.stdout,
                     ecosystem=eco,
-                    repo_dir=safe_repo_dir,
+                    repo_dir=package,
                 )
             except (json.JSONDecodeError, ValueError) as exc:
                 return self.make_result(
                     status=ScannerStatus.ERROR,
+                    findings=all_findings,
+                    details={"partial": True},
                     reason=f"Failed to parse GuardDog ({eco}) JSON output: {exc}",
                     binary_path=binary_path,
                     binary_version=version,
@@ -292,7 +313,34 @@ class GuardDogAdapter(ScannerAdapter):
                     truncated_output=any_truncated,
                     started_at=started_at,
                 )
+            if cmd_result.returncode == 1 and not eco_findings:
+                return self.make_result(
+                    status=ScannerStatus.ERROR,
+                    findings=all_findings,
+                    reason="Nonzero GuardDog status without recognized evidence",
+                    details={"partial": True},
+                    started_at=started_at,
+                    binary_version=version,
+                )
+            prefix = package.relative_to(safe_repo_dir).as_posix()
+            for f in eco_findings:
+                f.metadata["package_root"] = prefix
+                if prefix != ".":
+                    f.file_path = prefix + "/" + f.file_path
+                    f.finding_id += f"@{prefix}"
             all_findings.extend(eco_findings)
+            if cmd_result.returncode not in (0, 1) or incomplete(
+                self.name, json.loads(cmd_result.stdout)
+            ):
+                return self.make_result(
+                    status=ScannerStatus.ERROR,
+                    reason="Incomplete package scan",
+                    findings=all_findings,
+                    details={"partial": True},
+                    started_at=started_at,
+                    binary_version=version,
+                    duration_ms=total_duration_ms,
+                )
 
         status = ScannerStatus.FINDINGS if all_findings else ScannerStatus.PASS
         eco_list = ", ".join(ecosystems)
@@ -306,6 +354,11 @@ class GuardDogAdapter(ScannerAdapter):
             findings=all_findings,
             duration_ms=total_duration_ms,
             truncated_output=any_truncated,
-            details={"ecosystems_scanned": ecosystems},
+            details={
+                "ecosystems_scanned": ecosystems,
+                "scopes": [(eco, q.relative_to(safe_repo_dir).as_posix()) for eco, q in jobs[:64]],
+                "unresolved_ecosystems": unknown,
+                "partial": len(jobs) > 64 or not jobs or bool(unknown),
+            },
             started_at=started_at,
         )
