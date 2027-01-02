@@ -56,6 +56,10 @@ class AppSettings:
     github_token: str | None = field(default=None, repr=False)
     start_worker: bool = True
     contextual_enabled: bool = True
+    remediation: bool = False
+    snapshot_bytes: int = 16 * 1024 * 1024
+    retention_hours: int = 24
+    max_jobs: int = 5
 
     def __post_init__(self) -> None:
         resolved = self.data_dir.expanduser().resolve()
@@ -114,6 +118,10 @@ class AppSettings:
         default_policy = raw_policy if raw_policy in VALID_POLICY_PROFILES else "standard"
         return cls(
             data_dir=data_dir,
+            remediation=os.environ.get("OSS_ASSESS_REMEDIATION") == "1",
+            retention_hours=_parse_int_env("OSS_ASSESS_RETAIN_HOURS", 24, 1, 168),
+            snapshot_bytes=_parse_int_env("OSS_ASSESS_SNAPSHOT_MIB", 16, 1, 64) * 1024 * 1024,
+            max_jobs=_parse_int_env("OSS_ASSESS_MAX_SNAPSHOTS", 5, 1, 20),
             contextual_enabled=os.environ.get("OSS_ASSESS_CONTEXTUAL", "1") != "0",
             clone_timeout_seconds=_parse_int_env("OSS_ASSESS_CLONE_TIMEOUT_SECONDS", 120, 10, 600),
             scanner_timeout_seconds=_parse_int_env(

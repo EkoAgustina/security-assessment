@@ -72,6 +72,8 @@ def execute_assessment_pipeline(
         started_at=utc_now_iso(),
     )
 
+    retain = settings.remediation and bool(repo.snapshot_owner)
+    snapshot = None
     base_cloned_path: Path | None = None
     try:
         cloned_path = cloner(repo, clone_dir, settings=settings, runner=active_runner)
@@ -106,7 +108,19 @@ def execute_assessment_pipeline(
             except Exception:
                 profile.commit_sha = None
 
-        metadata, meta_status, meta_reason = metadata_fetcher(repo, settings)
+        if retain:
+            from oss_assess.remediation.workspace import Vault
+
+            try:
+                vault = Vault(settings)
+                snapshot = vault.capture(
+                    assessment_id, repo, profile.observations["history"].get("head"), cloned_path
+                )
+            except Exception:
+                profile.observations["snapshot"] = "UNAVAILABLE"
+            metadata, meta_status, meta_reason = {}, "SKIPPED", "Local remediation mode"
+        else:
+            metadata, meta_status, meta_reason = metadata_fetcher(repo, settings)
         profile.github_metadata = metadata
         profile.metadata_status = meta_status
         profile.metadata_reason = meta_reason
@@ -124,6 +138,16 @@ def execute_assessment_pipeline(
                 status=JobStatus.RUNNING,
                 stage=f"Fetch phase: running {adapter.name}",
             )
+            if retain:
+                results.append(
+                    ScannerRunResult(
+                        scanner_name=adapter.name,
+                        phase=adapter.phase,
+                        status=ScannerStatus.SKIPPED,
+                        reason="Network enrichment disabled for local remediation.",
+                    )
+                )
+                continue
             results.append(
                 _run_single_scanner(adapter, cloned_path, repo, profile, active_runner, settings)
             )
@@ -137,6 +161,19 @@ def execute_assessment_pipeline(
                 status=JobStatus.RUNNING,
                 stage=f"Offline scan phase: running {adapter.name}",
             )
+            if snapshot:
+                from oss_assess.remediation.workspace import permitted_input
+
+                if not permitted_input(snapshot, adapter.name):
+                    results.append(
+                        ScannerRunResult(
+                            scanner_name=adapter.name,
+                            phase=adapter.phase,
+                            status=ScannerStatus.SKIPPED,
+                            reason="Target-provided scanner configuration blocked.",
+                        )
+                    )
+                    continue
             if adapter.name == "malcontent-diff" and hasattr(adapter, "base_repo_dir"):
                 adapter.base_repo_dir = base_cloned_path
             try:
@@ -178,6 +215,16 @@ def execute_assessment_pipeline(
             )
         else:
             profile.observations["shadow_disabled"] = True
+        if snapshot:
+            try:
+                vault.confirm(
+                    snapshot,
+                    cloned_path,
+                    history(cloned_path, settings, active_runner, repo).get("head"),
+                )
+                profile.observations["snapshot"] = "READY"
+            except Exception:
+                profile.observations["snapshot"] = "UNAVAILABLE"
         summary = calculate_risk_summary(results)
         profile.observations["legacy_trace"] = summary.trace
         store.save_results(
@@ -203,6 +250,11 @@ def execute_assessment_pipeline(
             finished_at=utc_now_iso(),
         )
     finally:
+        if snapshot and snapshot["state"] == "CAPTURING":
+            import contextlib
+
+            with contextlib.suppress(Exception):
+                vault.save(snapshot, "UNAVAILABLE", "assessment interrupted")
         cleanup_clone_dir(clone_dir, settings.clones_dir)
         cleanup_clone_dir(base_clone_dir, settings.clones_dir)
 
@@ -295,7 +347,21 @@ class AssessmentWorker:
 
     def _loop(self) -> None:
         while True:
-            item = self._queue.get()
+            if self.settings.remediation:
+                try:
+                    item = self._queue.get(timeout=300)
+                except queue.Empty:
+                    from oss_assess.remediation.workspace import Vault
+
+                    try:
+                        Vault(self.settings).sweep()
+                    except Exception:
+                        import logging
+
+                        logging.getLogger(__name__).warning("Private snapshot cleanup deferred")
+                    continue
+            else:
+                item = self._queue.get()
             try:
                 if item is None:
                     return

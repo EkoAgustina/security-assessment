@@ -74,6 +74,11 @@
           autocomplete="off"
         >
       </div>
+      {% if remediation_enabled %}
+      <label><input type="checkbox" name="retain_snapshot" value="yes">
+        Keep a private snapshot for Automated Remediation in this browser session.
+        GitHub clone requires network access. Remote enrichment is disabled.</label>
+      {% endif %}
       <button type="submit" class="btn btn-primary">Start Assessment</button>
     </div>
 

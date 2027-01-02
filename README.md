@@ -10,6 +10,16 @@ The **Adoption review** panel is experimental. Look at evidence gaps and unresol
 
 To try the changes with separate SQLite history on macOS or Linux, run the application with OSS_ASSESS_PREVIEW=1. For fully separate scanner and cache directories, choose a new OSS_ASSESS_DATA_DIR. Back up existing data before opening the main database.
 
+## Local patch review (opt in)
+
+Set `OSS_ASSESS_REMEDIATION=1` on a supported POSIX host, then select
+**Keep a private snapshot** for a new assessment. See the
+[offline trust setup and review guide](docs/AUTOMATED_SECURITY_REMEDIATION.md)
+before planning fixes. Critical and High items without a safe transformation
+remain visible as **SKIPPED** with manual next steps. Review and paired
+static validation are required before local output. The app never pushes
+changes to assessed projects. Remote enrichment is disabled on retained scans.
+
 ## Capabilities
 1. **Repository Collector:** Safe `git clone` with `core.hooksPath=/dev/null`, submodules disabled, and sanitized environment.
 2. **OpenSSF Scorecard & Release Provenance (`gh` / `cosign`):** Optional `FETCH`-phase supply-chain governance checks and GitHub Artifact Attestation / Cosign signature verification for the requested release tag or latest release when no ref is supplied (missing provenance is recorded as a `LOW` supply-chain warning, never an automatic malware verdict).

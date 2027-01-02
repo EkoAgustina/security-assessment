@@ -188,6 +188,13 @@ def sanitize_env(
 
     if is_git_command:
         clean_env["GIT_TERMINAL_PROMPT"] = "0"
+        clean_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        clean_env["GIT_ALLOW_PROTOCOL"] = "https"
+        clean_env["GIT_CONFIG_COUNT"] = "2"
+        clean_env["GIT_CONFIG_KEY_0"] = "http.followRedirects"
+        clean_env["GIT_CONFIG_VALUE_0"] = "false"
+        clean_env["GIT_CONFIG_KEY_1"] = "credential.helper"
+        clean_env["GIT_CONFIG_VALUE_1"] = ""
         clean_env["GIT_CONFIG_NOSYSTEM"] = "1"
         clean_env["GIT_ATTR_NOSYSTEM"] = "1"
         clean_env["GIT_OPTIONAL_LOCKS"] = "0"

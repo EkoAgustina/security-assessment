@@ -167,16 +167,34 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     """Create a FastAPI instance with isolated settings for runtime and testing."""
     active_settings = settings or AppSettings.from_env()
     active_settings.ensure_dirs()
+    if active_settings.remediation:
+        import logging
+        from dataclasses import replace
+
+        from oss_assess.remediation.workspace import Unsafe, Vault
+
+        try:
+            Vault(active_settings)
+        except (Unsafe, OSError):
+            logging.getLogger(__name__).warning(
+                "Remediation disabled. Use a private POSIX data directory outside Git."
+            )
+            active_settings = replace(active_settings, remediation=False)
     store = AssessmentStore(active_settings.db_path, sboms_dir=active_settings.sboms_dir)
     worker = AssessmentWorker(active_settings, store)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.autoescape = True
+    templates.env.globals["remediation_enabled"] = active_settings.remediation
     registered_scanner_names = [adapter.name for adapter in build_stage1_scanners()]
     registered_scanner_set = set(registered_scanner_names)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if active_settings.start_worker:
+            if active_settings.remediation:
+                from oss_assess.remediation.workspace import Vault
+
+                Vault(active_settings).recover()
             worker.start()
         try:
             yield
@@ -196,6 +214,11 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.state.worker = worker
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    if active_settings.remediation:
+        from oss_assess.remediation.routes import register
+
+        register(app, active_settings, store, _check_csrf)
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
@@ -291,6 +314,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     def start_assessment(
         request: Request,
         repo_url: Annotated[str, Form()] = "",
+        retain_snapshot: Annotated[str, Form()] = "",
         ref: Annotated[str, Form()] = "",
         base_ref: Annotated[str, Form()] = "",
         usage: Annotated[str, Form()] = "unspecified",
@@ -362,6 +386,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=400, detail="Invalid profile, history or asset name."
             ) from exc
+        if active_settings.remediation and retain_snapshot == "yes":
+            from oss_assess.remediation.workspace import digest
+
+            if not request.headers.get("origin"):
+                raise HTTPException(403, "Missing origin")
+            parsed_repo.snapshot_owner = digest(csrf_token.encode())
         assessment_id = store.create_assessment(parsed_repo, selected_scanners=selected_ordered)
         worker.enqueue(assessment_id, parsed_repo, selected_scanners=selected_ordered)
         return RedirectResponse(url=f"/assessments/{assessment_id}", status_code=303)
