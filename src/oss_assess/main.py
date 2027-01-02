@@ -198,6 +198,11 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    if active_settings.remediation:
+        from oss_assess.remediation.routes import register
+
+        register(app, active_settings, store, _check_csrf)
+
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
         host_header = request.headers.get("host")

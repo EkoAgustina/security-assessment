@@ -12,3 +12,8 @@ Linux, Python 3.12, baseline 202 pytest passes. One existing Starlette warning.
   operator metadata. File-level atomic groups, no target execution. 220
   tests passed including negative and repeat planning cases, Ruff clean.
   No candidate is considered verified by planning alone.
+- P5. After P4 9adacc6, same-session review, selection, replan, deletion,
+  stale write protection and per-file diff. 222 tests passed, Ruff clean.
+  Playwright Chromium smoke (1300 and 390 px) exercised both diff modes,
+  context, approval, tab navigation and keyboard with no page errors.
+  Output routes remain closed pending validation.

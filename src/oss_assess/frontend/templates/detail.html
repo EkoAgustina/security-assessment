@@ -165,6 +165,15 @@
           {% endfor %}
         </ul>
       </section>
+  {% if remediation_enabled and assessment.status == 'DONE' %}
+  <section class="card" id="local-review" data-token="{{ csrf_token }}">
+    <h2>Automated Remediation</h2>
+    <p>Local review only. No changes to the source or upstream. Static checks cannot establish safety.</p>
+    <p role="status" id="local-status" aria-live="polite">Checking snapshot…</p>
+    <div id="local-content"></div>
+  </section>
+  <script defer src="/static/remediation.js"></script>
+  {% endif %}
       {% endif %}
 
       {% if executive_summary %}

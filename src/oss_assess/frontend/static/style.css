@@ -960,3 +960,15 @@ code {
 #review select, #review input, #usage, #history { max-width: 100%; min-width: 0; padding: .5rem; }
 #review select { width: 100%; }
 .card details p, .card small { overflow-wrap: anywhere; }
+
+#local-review { overflow-wrap: anywhere; }
+.rem-buttons { display:flex; flex-wrap:wrap; gap:.55rem; margin:1rem 0; }
+#local-review button { white-space:normal; max-width:100%; overflow-wrap:anywhere; }
+#local-review button[aria-pressed="true"] { outline:2px solid currentColor; }
+#local-review :focus-visible { outline:3px solid #3687df; outline-offset:3px; }
+.rem-file { border-top:1px solid #8296a6; padding:.8rem 0; }
+.rem-scroll { overflow:auto; max-height:55vh; }
+.rem-diff td { font: .87rem/1.6 monospace; white-space:pre; padding:.2rem .55rem; }
+.rem-diff .removed td, .rem-diff .added td:nth-child(2) { background:#ffe3e3; color:#641b27; }
+.rem-diff .added td:last-child { background:#d6f7df; color:#14532d; }
+.rem-scroll.compact .context { display:none; }
