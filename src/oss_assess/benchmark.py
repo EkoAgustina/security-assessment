@@ -1,0 +1,177 @@
+"""Offline replay and policy experiments, separate from the active gate."""
+
+import argparse
+import json
+from collections import Counter, defaultdict
+from math import sqrt
+from pathlib import Path
+
+from oss_assess.contextual import MODEL, aggregate, enrich, evaluate
+from oss_assess.models import Evidence, NormalizedFinding, ScannerRunResult
+from oss_assess.policy import evaluate_policy
+from oss_assess.scanners.gitleaks import parse_gitleaks_json
+from oss_assess.scanners.opengrep import parse_opengrep_json
+from oss_assess.scoring import calculate_risk_summary
+
+
+def replay(record):
+    groups = defaultdict(list)
+    fs = [NormalizedFinding.model_validate(x) for x in record.get("findings", [])]
+    for f in fs:
+        groups[f.scanner].append(f)
+    runs = [
+        ScannerRunResult.model_validate({**r, "findings": groups.pop(r["scanner_name"], [])})
+        for r in record["scanner_runs"]
+    ]
+    if groups:
+        raise ValueError("Findings with no scanner run")
+    legacy = calculate_risk_summary(runs)
+    obs = record.get("repo_profile", {}).get("observations", {})
+    baseline = obs.get("assessment", {})
+    gaps = baseline.get("coverage", {"gaps": ["historical_scope_unknown"]})
+    ctx = evaluate(
+        fs,
+        gaps,
+        baseline.get("usage_profile", "unspecified"),
+        ruleset=baseline.get("ruleset_version", ""),
+    )
+    rows = [(f, Evidence.model_validate(f.metadata["context"])) for f in fs]
+    return {
+        "legacy": legacy.trace,
+        "policy": evaluate_policy(record, profile_name="standard").verdict,
+        "legacy_domains": {r["domain"]: r["domain_risk_pct"] for r in legacy.score_breakdown},
+        "matching_original": legacy.risk_score == record.get("risk_score"),
+        "context_noisy_or": aggregate(rows, legacy=True),
+        "raw_top_k": aggregate(rows, context=False),
+        "context_top_k": ctx["index"],
+        "max_context": max((e.points for f, e in rows), default=0),
+        "decision": ctx["decision"],
+        "groups": ctx["clusters"],
+        "occurrences": len(rows),
+        "review_groups": len(ctx["pending"]),
+        "coverage_gaps": gaps["gaps"],
+    }
+
+
+def rate(n, d):
+    if not d:
+        return {"numerator": n, "denominator": d, "rate": None}
+    p = n / d
+    z = 1.96
+    c = (p + z * z / (2 * d)) / (1 + z * z / d)
+    h = z * sqrt(p * (1 - p) / d + z * z / (4 * d * d)) / (1 + z * z / d)
+    return {
+        "numerator": n,
+        "denominator": d,
+        "rate": round(p, 5),
+        "wilson95": [round(max(0, c - h), 5), round(min(1, c + h), 5)],
+    }
+
+
+def benchmark(manifest):
+    families = {}
+    outcomes = []
+    buckets = defaultdict(Counter)
+    rules = defaultdict(Counter)
+    ids = set()
+    for case in manifest["cases"]:
+        split = case["split"]
+        if case["id"] in ids or families.setdefault(case["family"], split) != split:
+            raise ValueError("Duplicate ID or project family leakage")
+        ids.add(case["id"])
+        adapter = case.get("adapter", "normalized")
+        if adapter == "normalized":
+            fs = [NormalizedFinding.model_validate(v) for v in case["input"]]
+        else:
+            fs = {"opengrep": parse_opengrep_json, "gitleaks": parse_gitleaks_json}[adapter](
+                json.dumps(case["input"])
+            )
+        if case.get("review") != "labelled":
+            continue
+        label = case["expected_decision"]
+        expected = case["expected_alert"]
+        ctx = evaluate(fs, {"gaps": case["gaps"]}, case["usage"])
+        decision = ctx["decision"]
+        counts = buckets[(split, adapter)]
+        counts["n"] += 1
+        counts["actual:" + label + " -> " + decision] += 1
+        counts["tp" if fs and expected else "fp" if fs else "fn" if expected else "tn"] += 1
+        counts["dangerous"] += int(case["unsafe"])
+        counts["approved"] += int(decision == "ELIGIBLE_FOR_NEXT_STEP")
+        counts["miss"] += int(case["unsafe"] and decision == "ELIGIBLE_FOR_NEXT_STEP")
+        counts["rejected"] += int(not case["unsafe"] and decision == "BLOCK")
+        counts["review"] += int(decision == "REVIEW_REQUIRED")
+        counts["gaps"] += int(decision == "INSUFFICIENT_EVIDENCE")
+        counts["groups"] += ctx["clusters"]
+        counts["review_groups"] += len(ctx["pending"])
+        counts["alerts"] += len(fs)
+        counts["saturated"] += int(ctx["index"]["score"] >= 95)
+        if split == "development" and len(fs) == 1:
+            f = fs[0]
+            key = (
+                f.scanner,
+                case["version"],
+                f.metadata.get("rule_id", "unknown"),
+                enrich(f).file_role,
+            )
+            rules["/".join(key)]["labels"] += 1
+            rules["/".join(key)]["positive"] += int(expected)
+        outcomes.append(
+            dict(
+                id=case["id"],
+                expected=label,
+                decision=decision,
+                score=ctx["index"]["score"],
+                matched=label == decision,
+            )
+        )
+    metrics = {}
+    for (split, adapter), c in sorted(buckets.items()):
+        tp, fp, fn, tn = (c[k] for k in ("tp", "fp", "fn", "tn"))
+        metrics[split + "/" + adapter] = {
+            "counts": dict(c),
+            "input_precision": rate(tp, tp + fp),
+            "input_recall": rate(tp, tp + fn),
+            "input_f1": 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else None,
+            "input_fpr": rate(fp, tn + fp),
+            "input_fnr": rate(fn, tp + fn),
+            "unsafe_passed": rate(c["miss"], c["dangerous"]),
+            "unsafe_among_approved": rate(c["miss"], c["approved"]),
+            "rejected_safe": rate(c["rejected"], c["n"] - c["dangerous"]),
+            "review": rate(c["review"], c["n"]),
+            "insufficient": rate(c["gaps"], c["n"]),
+            "saturation": rate(c["saturated"], c["n"]),
+            "duplicates": rate(c["alerts"] - c["groups"], c["alerts"]),
+        }
+    return {
+        "dataset": manifest["version"],
+        "model": MODEL,
+        "metrics": metrics,
+        "rule_evidence": {k: rate(v["positive"], v["labels"]) for k, v in sorted(rules.items())},
+        "outcomes": outcomes,
+        "calibrated": False,
+        "limits": "Synthetic inputs only. No live detection accuracy or promotion claim.",
+    }
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("input", type=Path)
+    cli.add_argument("--json", action="store_true")
+    args = cli.parse_args()
+    data = json.loads(args.input.read_text(encoding="utf-8"))
+    out = benchmark(data) if "cases" in data else replay(data)
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+    elif "outcomes" in out:
+        for r in out["outcomes"]:
+            print(r["id"], r["decision"], r["score"], "OK" if r["matched"] else "DIFF")
+        print(out["limits"])
+    else:
+        print("Legacy", out["legacy"]["after_cap"], out["policy"])
+        print("Experimental", out["context_top_k"]["score"], out["decision"])
+        print("Gaps", out["coverage_gaps"])
+
+
+if __name__ == "__main__":
+    main()

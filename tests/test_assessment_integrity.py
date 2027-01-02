@@ -31,3 +31,117 @@ def test_distribution_requires_exact_tokens(asset):
     )
     assert not matches_distribution(asset, repo)
     assert matches_distribution("app-linux-x86_64.zip", repo)
+
+
+def test_scope_preserved_in_production_parsers():
+    import json
+
+    from oss_assess.contextual import evaluate
+    from oss_assess.scanners.grype import parse_grype_json
+    from oss_assess.scanners.osv_scanner import parse_osv_json
+
+    coords = [("npm", "1", "a"), ("npm", "2", "a"), ("npm", "2", "b"), ("PyPI", "1", "a")]
+    osv, grype = [], []
+    for ecosystem, version, path in coords:
+        package = dict(name="same", version=version)
+        osv.append(
+            dict(
+                source={"path": path},
+                packages=[
+                    dict(
+                        package=dict(package, ecosystem=ecosystem),
+                        vulnerabilities=[{"id": "ADV-1", "aliases": ["ADV-2"]}],
+                    )
+                ],
+            )
+        )
+        grype.append(
+            dict(
+                artifact=dict(package, type=ecosystem, locations=[{"path": path}]),
+                vulnerability={"id": "ADV-2"},
+            )
+        )
+    fs = parse_osv_json(json.dumps({"results": osv}), scoped=True)
+    fs.extend(parse_grype_json(json.dumps({"matches": grype}), scoped=True))
+    assert len({f.finding_id for f in fs}) == 8
+    view = evaluate(fs, {"gaps": []}, "source_review")
+    assert view["clusters"] == 4
+    assert evaluate(fs[::-1], {"gaps": []}, "source_review") == view
+
+
+def test_database_manifest_precedes_file_mtime(tmp_path):
+    from datetime import UTC, datetime
+
+    from oss_assess.coverage import freshness
+
+    (tmp_path / "vulnerability.db").write_text("sample")
+    manifest = tmp_path / "metadata.json"
+    manifest.write_text('{"version":6,"built":"2026-01-01T00:00:00Z"}')
+    now = datetime(2026, 1, 11, tzinfo=UTC)
+    assert freshness(tmp_path, now, 7)["state"] == "STALE"
+    assert freshness(tmp_path, now, 14)["version"] == "6"
+    manifest.write_text('{"built":"bad"}')
+    assert freshness(tmp_path, now, 7)["state"] == "UNKNOWN"
+
+
+def test_vendor_version_and_ambiguous_catalog(tmp_path):
+    import hashlib
+    import json
+
+    from oss_assess.contextual import annotate
+    from oss_assess.models import NormalizedFinding, RepoProfile
+
+    repo = validate_github_url("https://github.com/org/pkg")
+    root = tmp_path / "source"
+    root.mkdir()
+    src = root / "sqlite3.c"
+    src.write_bytes(b'#define SQLITE_VERSION "1.0"\n')
+    ref = dict(
+        component="SQLite",
+        version="2.0",
+        repository=repo.display_url,
+        path=src.name,
+        catalog_version="1",
+        source="upstream",
+        sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
+    )
+    f = NormalizedFinding(
+        scanner="malcontent",
+        file_path=src.name,
+        title="word",
+        finding_id="a",
+        category="test",
+        severity="HIGH",
+    )
+    for rows in [[ref], [ref, dict(ref, version="1.0")]]:
+        (tmp_path / "vendor-catalog.json").write_text(json.dumps(rows))
+        annotate(root, repo, RepoProfile(), [f], tmp_path)
+        assert f.metadata["local_facts"]["vendor"] != "VERIFIED_UNMODIFIED"
+
+
+def test_syntax_and_nested_entrypoint(tmp_path):
+    from oss_assess.collector import inspect_repository
+    from oss_assess.contextual import annotate, syntax
+    from oss_assess.models import NormalizedFinding
+
+    repo = validate_github_url("https://github.com/org/pkg")
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "package.json").write_text('{"scripts":{"test":"node ./tests/module.py"}}')
+    f = NormalizedFinding(
+        scanner="guarddog",
+        file_path=r"pkg\tests\module.py",
+        title="test",
+        finding_id="b",
+        category="test",
+        severity="MEDIUM",
+    )
+    annotate(tmp_path, repo, inspect_repository(tmp_path), [f], tmp_path.parent)
+    assert f.metadata["local_facts"]["entry_reference"]
+    for s, kind in [
+        ("word", "IDENTIFIER"),
+        ("# word", "COMMENT"),
+        ('"word"', "STRING_LITERAL"),
+        ("print('word')", "CALL_CANDIDATE"),
+    ]:
+        assert syntax("t.py", s, 1) == kind

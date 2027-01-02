@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
+import re
+import tokenize
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 
@@ -59,6 +62,287 @@ def role(path):
     return next((ROLES[a] for a in p.parts[:-1] if a in ROLES), "SOURCE" if p.name else "UNKNOWN")
 
 
+def python_context(text, requested):
+    """Classify selected lines once. Only whole-line comments can reduce severity."""
+    result = {}
+    if not requested:
+        return result
+    lines = text.splitlines()
+    try:
+        previous = None
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            line = token.start[0]
+            if line not in requested or line > len(lines):
+                previous = None
+                continue
+            if (
+                token.string == "("
+                and previous
+                and previous.type == tokenize.NAME
+                and previous.start[0] == line
+            ):
+                result[line] = "CALL_CANDIDATE"
+            previous = token
+            if token.string == lines[line - 1].strip():
+                if token.type == tokenize.COMMENT:
+                    result[line] = "COMMENT"
+                elif token.type == tokenize.STRING:
+                    result[line] = "STRING_LITERAL"
+                elif token.type == tokenize.NAME:
+                    result[line] = "IDENTIFIER"
+    except (ValueError, tokenize.TokenError, SyntaxError, RecursionError, OverflowError):
+        return {}
+    return result
+
+
+def syntax(path, text, line):
+    if not line or line < 1:
+        return "UNKNOWN"
+    lines = text.splitlines()
+    if line > len(lines):
+        return "UNKNOWN"
+    s = lines[line - 1].strip()
+    if path.endswith(".py"):
+        return python_context(text, {line}).get(line, "UNKNOWN")
+    if path.endswith((".sh", ".bash")) and s.startswith("#") and not s.startswith("#!"):
+        return "COMMENT"
+    if path.endswith((".c", ".cpp", ".h", ".java", ".rs", ".js", ".ts")):
+        if s.startswith("//") or (s.startswith("/*") and s.find("*/") == len(s) - 2):
+            return "COMMENT"
+    if re.fullmatch(r"""(["']).*\1;?""", s):
+        return "STRING_LITERAL"
+    return "UNKNOWN"
+
+
+def local_catalog(folder, root):
+    # No target-controlled allowlists. Only use a local operator-managed catalog.
+    p = folder / "vendor-catalog.json"
+    try:
+        if (
+            p.is_symlink()
+            or p.resolve().is_relative_to(root.resolve())
+            or p.stat().st_size > 1_000_000
+        ):
+            return {}
+        rows = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(rows, list):
+            return {}
+        required = (
+            "repository",
+            "path",
+            "component",
+            "version",
+            "sha256",
+            "source",
+            "catalog_version",
+        )
+        refs = {}
+        for row in rows:
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(k), str) and 0 < len(row[k]) <= 512 and row[k].strip()
+                for k in required
+            ):
+                continue
+            if not re.fullmatch("[0-9a-f]{64}", row["sha256"]):
+                continue
+            key = (row["repository"], row["path"])
+            # An ambiguous version or conflicting hash never confers trust.
+            refs[key] = None if key in refs else row
+        return refs
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        return {}
+
+
+def safe_file(root, path):
+    p = PurePosixPath(path)
+    if (
+        p.is_absolute()
+        or ".." in p.parts
+        or not p.parts
+        or ":" in path
+        or "\0" in path
+        or any((root / parent).is_symlink() for parent in p.parents)
+    ):
+        return None
+    f = root / path
+    try:
+        if not f.is_symlink() and f.resolve().is_relative_to(root) and f.is_file():
+            return f
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def c_comment_locations(data, items, identity):
+    """Locate exact, unique Malcontent matches in C comments without storing source."""
+    if not data or b"\0" in data or b"??/" in data:
+        return {}
+    # Splicing can change comment delimiters. Do not infer locations across them.
+    if re.search(rb"[/\*]\\\r?\n[/\*]|\\\r?\n\\\r?\n", data):
+        return {}
+    wanted = {}
+    budget = 128
+    for f in items:
+        m = f.metadata
+        if f.scanner != "malcontent" or f.line_number or m.get("file_sha256") != identity:
+            continue
+        feature = m.get("feature", "")
+        sizes = m.get("literal_lengths")
+        if not sizes or len(sizes) > budget:
+            continue
+        budget -= len(sizes)
+        start = 0
+        offsets = []
+        for length in sizes:
+            part = feature[start : start + length].encode()
+            pos = data.find(part)
+            if pos == -1 or data.find(part, pos + 1) != -1:
+                break
+            offsets.append((pos, pos + len(part)))
+            start += length + 2
+        else:
+            if start == len(feature) + 2:
+                wanted[id(f)] = offsets
+    if not wanted:
+        return {}
+    targets = sorted({pair for group in wanted.values() for pair in group}, reverse=True)
+    comment_lines = {}
+    tokens = re.compile(rb"""//|/\*|["']""")
+    pos = last = 0
+    line = 1
+    for _ in range(500_000):
+        if not targets:
+            break
+        match = tokens.search(data, pos)
+        if not match:
+            break
+        tag = match.group()
+        pos = match.end()
+        if tag == b"/*":
+            end = data.find(b"*/", pos)
+            if end < 0:
+                break
+            pos = end + 2
+        elif tag == b"//":
+            end = data.find(b"\n", pos)
+            if end < 0:
+                end = len(data)
+            if data[max(0, end - 2) : end].rstrip(b"\r").endswith(b"\\"):
+                return {}
+            pos = end
+        else:
+            while True:
+                end = data.find(tag, pos)
+                if end < 0:
+                    return {}
+                pos = end + 1
+                back = end
+                while back and data[back - 1] == 92:
+                    back -= 1
+                if (end - back) % 2 == 0:
+                    break
+            continue
+        while targets and targets[-1][0] < pos:
+            a, b = targets.pop()
+            if match.end() <= a and b <= end:
+                line += data.count(b"\n", last, a)
+                last = a
+                comment_lines[a, b] = line
+    return {
+        key: sorted({comment_lines[p] for p in pairs})
+        for key, pairs in wanted.items()
+        if all(p in comment_lines for p in pairs)
+    }
+
+
+def annotate(root, repo, profile, findings, folder):
+    """Collect local facts before the temporary clone is removed. Do not store file text."""
+    root = root.resolve()
+    refs = local_catalog(folder, root)
+    by_file = defaultdict(list)
+    for f in findings:
+        by_file[f.file_path.replace("\\", "/")].append(f)
+    launch = set()
+    entry_files = sorted(set(profile.observations.get("entry_files", []) + profile.workflow_files))
+    targets = set(by_file)
+    for name in entry_files[:128]:
+        path = safe_file(root, name)
+        if not path or path.stat().st_size > 262144:
+            continue
+        parent = PurePosixPath(name).parent
+        for match in re.finditer(
+            r"[a-zA-Z0-9_./-]+", path.read_text(errors="replace", encoding="utf8")
+        ):
+            ref = match[0]
+            for candidate in (ref.removeprefix("./"), str(parent / ref)):
+                if candidate in targets:
+                    launch.add(candidate)
+    budget = 64 * 1024 * 1024
+    for name, items in sorted(by_file.items()):
+        path = safe_file(root, name)
+        vendor = "VENDOR_UNVERIFIED" if role(name) == "VENDOR" else "UNKNOWN"
+        ref = refs.get((repo.display_url, name))
+        text = ""
+        locations = {}
+        identity = None
+        if path and path.stat().st_size <= min(budget, 16 * 1024 * 1024):
+            data = path.read_bytes()
+            budget -= len(data)
+            identity = hashlib.sha256(data).hexdigest()
+            if ref:
+                if ref["component"].lower() == "sqlite":
+                    version = re.search(rb'(?m)^#define\s+SQLITE_VERSION\s+"([0-9.]+)"', data)
+                    if version and version[1].decode() != ref["version"]:
+                        ref = None
+            if ref:
+                vendor = "VERIFIED_UNMODIFIED" if identity == ref["sha256"] else "VENDOR_UNVERIFIED"
+            if name.endswith(".c"):
+                locations = c_comment_locations(data, items, identity)
+            if len(data) <= 1_000_000:
+                text = data.decode("utf8", errors="replace")
+        python_lines = (
+            python_context(text, {f.line_number for f in items if f.line_number})
+            if name.endswith(".py")
+            else {}
+        )
+        for f in items:
+            line = f.line_number
+            feature = str(f.metadata.get("feature") or "")
+            if (
+                not line
+                and not name.endswith((".c", ".py"))
+                and identity
+                and f.metadata.get("file_sha256") == identity
+                and f.metadata.get("literal_lengths") == [len(feature)]
+                and len(feature) >= 5
+                and len(items) <= 80
+                and "..." not in feature
+                and "redact" not in feature.lower()
+                and text.count(feature) == 1
+            ):
+                line = 1 + text.count("\n", 0, text.index(feature))
+            f.metadata["local_facts"] = {
+                "vendor": vendor,
+                "sha256": identity,
+                "matched_comment_lines": locations.get(id(f), []),
+                "located_line": line,
+                "syntax": "UNKNOWN"
+                if f.scanner == "gitleaks"
+                else python_lines.get(line, "UNKNOWN")
+                if name.endswith(".py")
+                else "COMMENT"
+                if id(f) in locations
+                else syntax(name, text, line)
+                if len(items) <= 80 and f.scanner != "gitleaks"
+                else "UNKNOWN",
+                "entry_reference": name in launch or "./" + name in launch,
+                "catalog": ref["catalog_version"] if ref else None,
+                "reference": {k: ref[k] for k in ("component", "version", "source", "sha256")}
+                if ref
+                else None,
+            }
+
+
 def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
     m = f.metadata
     facts = m.get("local_facts", {})
@@ -82,13 +366,17 @@ def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
         m.get("ecosystem"),
         m.get("package_name"),
         m.get("package_version"),
-        sorted(m.get("source_paths") or []),
+        sorted(x.replace("\\", "/") for x in m.get("source_paths") or []),
         m.get("package_root"),
         m.get("vuln_id"),
         m.get("feature") if f.scanner in BEHAVIOR else None,
         f.title if f.scanner != "gitleaks" else None,
         f.evidence if f.scanner != "gitleaks" else None,
         facts.get("sha256"),
+        facts.get("catalog"),
+        facts.get("reference"),
+        facts.get("entry_reference"),
+        facts.get("syntax"),
         ruleset,
         f.severity,
     ]
@@ -104,8 +392,8 @@ def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
         strength = "WEAK"
         confidence = min(confidence, 0.25)
         reasons.append("HEURISTIC_ONLY")
-        if entry:
-            reasons.append("ENTRY_REFERENCE")
+        if entry or syn == "CALL_CANDIDATE":
+            reasons.append("ENTRY_REFERENCE" if entry else "CALL_SITE")
             confidence = max(confidence, 0.35)
         elif syn == "COMMENT" or file_role == "DOC":
             cls = "LIKELY_FALSE_POSITIVE"
@@ -120,6 +408,7 @@ def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
         if (
             vendor == "VERIFIED_UNMODIFIED"
             and not entry
+            and syn != "CALL_CANDIDATE"
             and (syn == "COMMENT" or rule.startswith("sus/"))
         ):
             exposure *= 0.25
@@ -206,11 +495,15 @@ def clusters(rows):
             m.get(k) for k in ("package_name", "package_version", "ecosystem")
         ):
             continue
+        paths = tuple(sorted(p.replace("\\", "/") for p in m.get("source_paths") or [f.file_path]))
+        if not paths or any(not p or p == "<external-path>" for p in paths):
+            continue
+        eco = m["ecosystem"].casefold()
         scope = (
-            m["ecosystem"].casefold(),
+            {"python": "pypi", "javascript": "npm", "go-module": "go"}.get(eco, eco),
             m["package_name"],
             m["package_version"],
-            tuple(sorted(m.get("source_paths") or [f.file_path])),
+            paths,
         )
         for alias in [m.get("vuln_id"), *(m.get("aliases") or []), *(m.get("group_ids") or [])]:
             if not isinstance(alias, str) or not alias.strip():

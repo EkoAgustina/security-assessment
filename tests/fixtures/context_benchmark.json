@@ -1,0 +1,246 @@
+{
+  "version": "synthetic-1",
+  "seed": 0,
+  "cases": [
+    {
+      "id": "empty",
+      "review": "labelled",
+      "family": "empty",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [],
+      "expected_alert": false,
+      "unsafe": false,
+      "expected_decision": "ELIGIBLE_FOR_NEXT_STEP",
+      "reason": "Complete synthetic input",
+      "adapter": "normalized",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "missing",
+      "review": "labelled",
+      "family": "missing",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [],
+      "expected_alert": false,
+      "unsafe": true,
+      "expected_decision": "INSUFFICIENT_EVIDENCE",
+      "reason": "Unknown language scope",
+      "adapter": "normalized",
+      "gaps": [
+        "language_gap"
+      ],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "doc",
+      "review": "labelled",
+      "family": "doc",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [
+        {
+          "finding_id": "literal",
+          "title": "literal",
+          "scanner": "malcontent",
+          "severity": "MEDIUM",
+          "category": "capability",
+          "file_path": "docs/sample.md",
+          "metadata": {
+            "rule_id": "literal"
+          }
+        }
+      ],
+      "expected_alert": false,
+      "unsafe": false,
+      "expected_decision": "ELIGIBLE_FOR_NEXT_STEP",
+      "reason": "Non executable text",
+      "adapter": "normalized",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "unit-test",
+      "review": "labelled",
+      "family": "unit-test",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [
+        {
+          "finding_id": "touch",
+          "title": "touch",
+          "scanner": "malcontent",
+          "severity": "CRITICAL",
+          "category": "capability",
+          "file_path": "tests/control.sh",
+          "metadata": {
+            "rule_id": "touch"
+          }
+        }
+      ],
+      "expected_alert": false,
+      "unsafe": false,
+      "expected_decision": "REVIEW_REQUIRED",
+      "reason": "Ambiguous scanner hit",
+      "adapter": "normalized",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "build",
+      "review": "labelled",
+      "family": "build",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [
+        {
+          "finding_id": "exec",
+          "title": "exec",
+          "scanner": "malcontent",
+          "severity": "HIGH",
+          "category": "capability",
+          "file_path": "setup.py",
+          "metadata": {
+            "rule_id": "exec"
+          }
+        }
+      ],
+      "expected_alert": true,
+      "unsafe": true,
+      "expected_decision": "REVIEW_REQUIRED",
+      "reason": "Unconfirmed install finding",
+      "adapter": "normalized",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "input-secret",
+      "review": "labelled",
+      "family": "input-secret",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [
+        {
+          "RuleID": "generic-api-key",
+          "File": "lib.c",
+          "StartLine": 8
+        }
+      ],
+      "expected_alert": false,
+      "unsafe": false,
+      "expected_decision": "REVIEW_REQUIRED",
+      "reason": "Generic example needs review",
+      "adapter": "gitleaks",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "empty-secret",
+      "review": "labelled",
+      "family": "empty-secret",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [],
+      "expected_alert": false,
+      "unsafe": false,
+      "expected_decision": "ELIGIBLE_FOR_NEXT_STEP",
+      "reason": "Valid empty array",
+      "adapter": "gitleaks",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "empty-source",
+      "review": "labelled",
+      "family": "empty-source",
+      "split": "development",
+      "usage": "library_integration",
+      "input": {
+        "results": []
+      },
+      "expected_alert": false,
+      "unsafe": false,
+      "expected_decision": "ELIGIBLE_FOR_NEXT_STEP",
+      "reason": "Valid no matches, scope supplied",
+      "adapter": "opengrep",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "provider",
+      "review": "labelled",
+      "family": "provider",
+      "split": "holdout",
+      "usage": "library_integration",
+      "input": [
+        {
+          "RuleID": "provider-key",
+          "File": "tests/data.txt",
+          "StartLine": 1
+        }
+      ],
+      "expected_alert": true,
+      "unsafe": true,
+      "expected_decision": "REVIEW_REQUIRED",
+      "reason": "Inert test fixture with credential label",
+      "adapter": "gitleaks",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "workflow",
+      "review": "labelled",
+      "family": "workflow",
+      "split": "holdout",
+      "usage": "library_integration",
+      "input": [
+        {
+          "finding_id": "pipe",
+          "title": "pipe",
+          "scanner": "malcontent",
+          "severity": "HIGH",
+          "category": "capability",
+          "file_path": ".github/workflows/check.yml",
+          "metadata": {
+            "rule_id": "pipe"
+          }
+        }
+      ],
+      "expected_alert": true,
+      "unsafe": true,
+      "expected_decision": "REVIEW_REQUIRED",
+      "reason": "Workflow finding",
+      "adapter": "normalized",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    },
+    {
+      "id": "missing-positive",
+      "review": "labelled",
+      "family": "missing-positive",
+      "split": "holdout",
+      "usage": "library_integration",
+      "input": [],
+      "expected_alert": true,
+      "unsafe": true,
+      "expected_decision": "BLOCK",
+      "reason": "Deliberate blind spot, expected policy behavior on missed alert, count unsafe approval",
+      "adapter": "normalized",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief"
+    }
+  ]
+}

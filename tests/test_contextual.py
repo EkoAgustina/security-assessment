@@ -1,14 +1,19 @@
 """Inert regression cases. IDs correspond to the implementation brief."""
 
+import hashlib
+import json
+import os
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from oss_assess.collector import build_git_clone_args, inspect_repository
-from oss_assess.contextual import enrich, evaluate, role
-from oss_assess.coverage import rules, scope
+from oss_assess.contextual import annotate, enrich, evaluate, role, syntax
+from oss_assess.coverage import freshness, rules, scope
 from oss_assess.db import AssessmentStore
 from oss_assess.models import NormalizedFinding, RepoProfile, ScannerRunResult
+from oss_assess.scanners.guarddog import GuardDogAdapter
 from oss_assess.scanners.opengrep import parse_opengrep_json
 from oss_assess.scanners.provenance import (
     MAX_PROVENANCE_ASSET_BYTES,
@@ -51,6 +56,15 @@ def run(name="malcontent", rows=None, **kw):
     )
 
 
+@pytest.mark.parametrize("sample", ["// untrusted words", "/* section 6.5.2.2 */"])
+def test_sc001_sc002_syntax(sample):
+    assert syntax("lib.c", sample, 1) == "COMMENT"
+    e = enrich(fixture("lib.c", local_facts={"syntax": "COMMENT"}))
+    assert e.classification == "LIKELY_FALSE_POSITIVE"
+    assert not e.eligible_for_critical_gate
+    assert syntax("lib.c", "int x=0; // trailing", 1) == "UNKNOWN"
+
+
 def test_sc003_sc013_gate():
     f = fixture(rule="finger")
     assert calculate_risk_summary([run(rows=[f])]).risk_score == 71
@@ -58,6 +72,36 @@ def test_sc003_sc013_gate():
     assert result([f])["decision"] == "REVIEW_REQUIRED"
     assert result([f])["shadow_policy"]["standard"] == "WARN"
     assert role(r"tests\input.sh") == "TEST"
+
+
+def test_sc004_sc005_sc016_vendor(tmp_path):
+    root = tmp_path / "code"
+    root.mkdir()
+    p = root / "vendor"
+    p.mkdir()
+    source = p / "v.c"
+    source.write_text("// comment")
+    row = dict(
+        repository=repo().display_url,
+        path="vendor/v.c",
+        component="lib",
+        version="1",
+        source="upstream",
+        catalog_version="2",
+        sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+    )
+    f = fixture("vendor/v.c", rule="sus/word")
+    a = fixture("vendor/v.c", scanner="grype", rule="advisory")
+    before = enrich(a).points
+    (root / "vendor-catalog.json").write_text(json.dumps([row]))
+    annotate(root, repo(), RepoProfile(), [f], root)
+    assert enrich(f).vendor_status == "VENDOR_UNVERIFIED"
+    (tmp_path / "vendor-catalog.json").write_text(json.dumps([row]))
+    annotate(root, repo(), RepoProfile(), [f, a], tmp_path)
+    assert enrich(f).vendor_status == "VERIFIED_UNMODIFIED" and enrich(a).points == before
+    source.write_text("// comment!")
+    annotate(root, repo(), RepoProfile(), [f], tmp_path)
+    assert enrich(f).vendor_status == "VENDOR_UNVERIFIED"
 
 
 def test_sc006_provider_kept():
@@ -68,6 +112,27 @@ def test_sc006_provider_kept():
     assert (
         enrich(fixture(scanner="gitleaks", rule="generic-api-key")).classification
         == "POTENTIAL_CREDENTIAL"
+    )
+
+
+def test_sc007_sc017_duplicates():
+    f = fixture("src/view.rs", "MEDIUM", "guarddog")
+    f.line_number = 25
+    rows = [f.model_copy(deep=True) for _ in range(1000)]
+    for i, r in enumerate(rows):
+        r.finding_id += f"#{i}"
+    view = result(rows)
+    assert view["index"] == result([f])["index"] and view["clusters"] == 1
+    assert rows[0].metadata["context"]["occurrence_count"] == 1000
+    other = fixture("src/other.rs", "MEDIUM", "guarddog")
+    assert result(rows + [other]) == result([other] + rows[::-1])
+
+
+def test_sc008_no_documentation_noise():
+    f = fixture("lib.rs")
+    assert (
+        result([f])["index"]["score"]
+        == result([f, fixture("docs/readme.md", "INFO")])["index"]["score"]
     )
 
 
@@ -127,11 +192,56 @@ def test_sc011_asset():
         assert not parse_attestation_result(raw, returncode=0)[0]
 
 
+def test_sc012_sc028_entry(tmp_path):
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "setup.py").write_text("# static reference only: tests/input.sh")
+    f = fixture()
+    annotate(root, repo(), inspect_repository(root), [f], tmp_path)
+    assert enrich(f).reachability == "ENTRY_REFERENCE"
+    fp = enrich(f).fingerprint
+    reviews = {fp: "CONFIRMED"}
+    view = result([f] + [fixture(f"lib/{i}", "LOW") for i in range(200)], reviews=reviews)
+    assert view["decision"] == "BLOCK" and view["index"]["score"] >= 95
+    assert view["shadow_policy"]["advisory"] == "WARN"
+
+
 def test_sc014_depth(tmp_path):
     for h, d in [("snapshot", "1"), ("recent", "100"), ("full", None)]:
         args = build_git_clone_args("git", repo().model_copy(update={"history": h}), tmp_path)
         assert "--single-branch" in args
         assert (args[args.index("--depth") + 1] if "--depth" in args else None) == d
+
+
+def test_sc018_separate_packages():
+    a = fixture(
+        "lock",
+        scanner="grype",
+        package_name="lib",
+        package_version="1",
+        ecosystem="npm",
+        vuln_id="ADV-A",
+        aliases=["ADV-B"],
+    )
+    b = a.model_copy(deep=True)
+    b.scanner = "osv-scanner"
+    b.metadata.update(vuln_id="ADV-B", aliases=[])
+    assert result([a, b])["clusters"] == 1
+    for k, v in [("ecosystem", "go"), ("package_version", "2")]:
+        c = b.model_copy(deep=True)
+        c.metadata[k] = v
+        assert result([a, c])["clusters"] == 2
+
+
+def test_sc019_freshness(tmp_path):
+    now = datetime(2026, 1, 2, tzinfo=UTC)
+    assert freshness(tmp_path, now)["state"] == "MISSING"
+    p = tmp_path / "db"
+    p.write_text("metadata")
+    os.utime(p, (now.timestamp(), now.timestamp()))
+    assert freshness(tmp_path, now)["state"] == "RECENT_ESTIMATE"
+    assert freshness(tmp_path, now + timedelta(days=10))["state"] == "STALE_ESTIMATE"
+    assert freshness(tmp_path, now - timedelta(days=2))["state"] == "UNKNOWN"
 
 
 def test_sc020_sc023_usage():
@@ -144,6 +254,26 @@ def test_sc020_sc023_usage():
         ]
     )
     assert "provenance" not in scope(RepoProfile(), repo(), [])["required"]
+
+
+def test_sc025_monorepo(tmp_path, monkeypatch, test_settings):
+    root = test_settings.clones_dir / "fixture"
+    p = root / "web"
+    p.mkdir(parents=True)
+    (p / "package.json").write_text("{}")
+    (root / "main.rs").write_text("// source")
+    calls = []
+
+    def fake(args, **kw):
+        calls.append(args[-1])
+        return CommandResult(
+            args=tuple(args), returncode=0, stdout='{"results":{}}', stderr="", duration_ms=1
+        )
+
+    runner = SimpleNamespace(run=fake, get_version=lambda *a, **k: "1")
+    monkeypatch.setattr("oss_assess.scanners.guarddog.resolve_binary", lambda name: "guarddog")
+    GuardDogAdapter().run(root, repo(), inspect_repository(root), runner, test_settings)
+    assert calls == [str(p)]
 
 
 def test_sc026_info():
@@ -226,3 +356,32 @@ def test_history_database_upgrade_keeps_original(test_settings):
     for _ in range(2):
         old = AssessmentStore(test_settings.db_path).get_assessment(aid)
         assert old["schema_version"] == 1 and old["risk_score"] == 71 and "contextual" not in old
+
+
+@pytest.mark.parametrize("extra", ["", 'const char *v = "6.5.2.2";', "int x = 1337;"])
+def test_large_c_comments(tmp_path, extra):
+    from oss_assess.scanners.malcontent import parse_malcontent_json
+
+    text = (
+        "int i;\n" * 150_000 + 'char *s="/* fake */";\n'
+        "/*\n** malicious hacker\n** section 6.5.2.2\n** Testing use only!!!\n** 1337\n*/\n" + extra
+    )
+    path = "big.c"
+    (tmp_path / path).write_bytes(text.encode())
+    features = [["malicious hacker", "Testing use only!!!"], ["6.5.2.2"], ["1337"], ["fake"]]
+    entry = {
+        "SHA256": hashlib.sha256(text.encode()).hexdigest(),
+        "Behaviors": [
+            {"RiskLevel": "MEDIUM", "ID": str(i), "MatchStrings": v} for i, v in enumerate(features)
+        ],
+    }
+    fs = parse_malcontent_json(json.dumps({"Files": {path: entry}}))
+    annotate(tmp_path, repo(), RepoProfile(), fs, tmp_path.parent)
+    assert fs[0].metadata["local_facts"]["matched_comment_lines"] == [150003, 150005]
+    assert enrich(fs[0]).classification == "LIKELY_FALSE_POSITIVE"
+    assert (enrich(fs[1]).syntax_context == "COMMENT") == ("6.5.2.2" not in extra)
+    assert (enrich(fs[2]).syntax_context == "COMMENT") == ("1337" not in extra)
+    assert enrich(fs[3]).syntax_context == "UNKNOWN"
+    fs[0].metadata["file_sha256"] = "0" * 64
+    annotate(tmp_path, repo(), RepoProfile(), fs[:1], tmp_path.parent)
+    assert enrich(fs[0]).syntax_context == "UNKNOWN"

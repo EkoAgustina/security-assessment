@@ -166,11 +166,12 @@ def execute_assessment_pipeline(
             status=JobStatus.RUNNING,
             stage="Finalizing & calculating risk score",
         )
-        from oss_assess.contextual import evaluate
+        from oss_assess.contextual import annotate, evaluate
         from oss_assess.coverage import collect
 
         coverage = collect(cloned_path, profile, repo, results, settings, active_runner)
         findings = [f for run in results for f in run.findings]
+        annotate(cloned_path, repo, profile, findings, settings.data_dir)
         profile.observations["assessment"] = evaluate(
             findings, coverage, repo.usage, ruleset=profile.observations["ruleset_version"]
         )

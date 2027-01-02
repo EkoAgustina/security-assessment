@@ -7,6 +7,7 @@ database offline dipindahkan ke modul CLI terpisah `oss_assess.osv_db`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 from pathlib import Path
@@ -141,14 +142,16 @@ def _compact_text(text: str, limit: int = 300) -> str:
     return compact
 
 
-def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[NormalizedFinding]:
+def parse_osv_json(
+    raw_output: str, *, repo_dir: Path | None = None, scoped: bool = False
+) -> list[NormalizedFinding]:
     """Parse output JSON OSV-Scanner dengan dedup groups dan multi-versi `(vuln_id, pkg_name)`."""
     payload = json.loads(raw_output)
     if not isinstance(payload, dict):
         raise ValueError("OSV-Scanner JSON output must be an object.")
 
     # Dedup & gabungkan entri dengan (vuln_id, pkg_name) yang sama
-    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    merged: dict[tuple, dict[str, Any]] = {}
 
     if not isinstance(payload.get("results"), list):
         raise ValueError("Missing OSV results array.")
@@ -185,8 +188,9 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
                     entries_to_process.append(
                         (primary_vuln, extra_aliases, grp_ids, grp.get("max_severity"))
                     )
-            else:
-                for vuln in vulns:
+            covered = {gid for _, _, ids, _ in entries_to_process for gid in ids}
+            for vuln in vulns:
+                if str(vuln.get("id")) not in covered:
                     entries_to_process.append((vuln, [], [], None))
 
             for vuln, extra_aliases, grp_ids, group_max_sev in entries_to_process:
@@ -205,7 +209,11 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
                     str(vuln.get("summary") or vuln.get("details") or vuln_id), 300
                 )
 
-                key = (vuln_id, pkg_name)
+                key = (
+                    (vuln_id, pkg_name, ecosystem, pkg_version, (source_path,))
+                    if scoped
+                    else (vuln_id, pkg_name)
+                )
                 bucket = merged.get(key)
                 if bucket is None:
                     merged[key] = {
@@ -241,7 +249,8 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
                         bucket["source_paths"].add(source_path)
 
     findings: list[NormalizedFinding] = []
-    for bucket in merged.values():
+    for key, bucket in merged.items():
+        suffix = "@" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24] if scoped else ""
         vuln_id = bucket["vuln_id"]
         pkg_name = bucket["pkg_name"]
         ecosystem = bucket["ecosystem"]
@@ -267,6 +276,7 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
         evidence = _compact_text(f"{ecosystem} {ver_evidence}".strip(), 300)
         reference_url = sanitize_reference_url(f"https://osv.dev/vulnerability/{vuln_id}")
         metadata: dict[str, Any] = {
+            "vuln_id": vuln_id,
             "ecosystem": ecosystem,
             "package_name": pkg_name,
             "reference_url": reference_url,
@@ -289,7 +299,7 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
 
         findings.append(
             NormalizedFinding(
-                finding_id=f"osv:{vuln_id}:{pkg_name}",
+                finding_id=f"osv:{vuln_id}:{pkg_name}{suffix}",
                 scanner="osv-scanner",
                 severity=bucket["severity"],
                 category="dependency-vulnerability",
@@ -458,7 +468,7 @@ class OsvScannerAdapter(ScannerAdapter):
                 )
 
             try:
-                findings = parse_osv_json(raw_json, repo_dir=safe_repo_dir)
+                findings = parse_osv_json(raw_json, repo_dir=safe_repo_dir, scoped=True)
                 if not findings and (cmd_result.returncode or json.loads(raw_json).get("errors")):
                     raise ValueError("Inconsistent result or incomplete offline scan")
             except (json.JSONDecodeError, ValueError) as exc:

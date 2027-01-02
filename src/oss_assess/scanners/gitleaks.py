@@ -106,6 +106,9 @@ def parse_gitleaks_json(
             "possible_placeholder": possible_placeholder,
             "low_signal_hint": low_signal_hint,
         }
+        full_commit = str(item.get("Commit") or "").lower()
+        if len(full_commit) in (40, 64) and all(ch in "0123456789abcdef" for ch in full_commit):
+            metadata["commit"] = full_commit
         if entropy is not None:
             metadata["entropy"] = entropy
         if commit_date:

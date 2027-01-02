@@ -223,6 +223,7 @@ class GuardDogAdapter(ScannerAdapter):
 
         roots = profile.observations.get("package_roots", {})
         jobs = []
+        unknown = [eco for eco in ecosystems if not roots.get(eco)]
         for eco in ecosystems:
             selected = []
             for name in sorted(roots.get(eco, ["."]), key=lambda s: (len(Path(s).parts), s)):
@@ -343,7 +344,8 @@ class GuardDogAdapter(ScannerAdapter):
             details={
                 "ecosystems_scanned": ecosystems,
                 "scopes": [(eco, q.relative_to(safe_repo_dir).as_posix()) for eco, q in jobs[:64]],
-                "partial": len(jobs) > 64 or not jobs,
+                "unresolved_ecosystems": unknown,
+                "partial": len(jobs) > 64 or not jobs or bool(unknown),
             },
             started_at=started_at,
         )

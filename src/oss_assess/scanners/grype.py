@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
@@ -95,7 +96,9 @@ def _extract_grype_cvss(
     return best_score, best_v3_vector or fallback_vector
 
 
-def parse_grype_json(raw_output: str, *, repo_dir: Path | None = None) -> list[NormalizedFinding]:
+def parse_grype_json(
+    raw_output: str, *, repo_dir: Path | None = None, scoped: bool = False
+) -> list[NormalizedFinding]:
     """Parse Grype JSON output with per-(vuln_id, pkg_name) deduplication."""
     stripped = raw_output.strip()
     if not stripped:
@@ -110,7 +113,7 @@ def parse_grype_json(raw_output: str, *, repo_dir: Path | None = None) -> list[N
     if not isinstance(matches, list):
         raise ValueError("Grype JSON 'matches' field must be an array.")
 
-    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    merged: dict[tuple, dict[str, Any]] = {}
 
     for match in matches:
         if not isinstance(match, dict):
@@ -158,7 +161,11 @@ def parse_grype_json(raw_output: str, *, repo_dir: Path | None = None) -> list[N
         description = _compact(str(vuln.get("description") or vuln_id), 300)
         reference_url = sanitize_reference_url(vuln.get("dataSource"))
 
-        key = (vuln_id, pkg_name)
+        key = (
+            (vuln_id, pkg_name, ecosystem, pkg_version, tuple(sorted(source_paths)))
+            if scoped
+            else (vuln_id, pkg_name)
+        )
         bucket = merged.get(key)
         if bucket is None:
             merged[key] = {
@@ -193,7 +200,8 @@ def parse_grype_json(raw_output: str, *, repo_dir: Path | None = None) -> list[N
                 bucket["reference_url"] = reference_url
 
     findings: list[NormalizedFinding] = []
-    for bucket in merged.values():
+    for key, bucket in merged.items():
+        suffix = "@" + hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24] if scoped else ""
         vuln_id = bucket["vuln_id"]
         pkg_name = bucket["pkg_name"]
         ecosystem = bucket["ecosystem"]
@@ -239,7 +247,7 @@ def parse_grype_json(raw_output: str, *, repo_dir: Path | None = None) -> list[N
 
         findings.append(
             NormalizedFinding(
-                finding_id=f"grype:{vuln_id}:{pkg_name}",
+                finding_id=f"grype:{vuln_id}:{pkg_name}{suffix}",
                 scanner="grype",
                 severity=bucket["severity"],
                 category="dependency-vulnerability",
@@ -465,7 +473,7 @@ class GrypeAdapter(ScannerAdapter):
 
             try:
                 payload = json.loads(raw_json)
-                findings = parse_grype_json(raw_json, repo_dir=safe_repo_dir)
+                findings = parse_grype_json(raw_json, repo_dir=safe_repo_dir, scoped=True)
                 partial = bool(
                     cmd_result.returncode != 0
                     or payload.get("errors")

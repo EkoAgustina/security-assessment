@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import UTC, datetime
@@ -60,13 +61,15 @@ def rules():
 
 def freshness(folder: Path, now, limit_days=7, ecosystem=None):
     try:
-        if not folder.is_dir():
+        if folder.is_symlink() or not folder.is_dir():
             return {"state": "MISSING"}
         files = [
             p
             for p in folder.rglob("*")
             if p.is_file()
             and not p.is_symlink()
+            and p.name not in {"metadata.json", "latest.json", "status.json"}
+            and not p.name.endswith((".lock", ".tmp", ".log"))
             and p.stat().st_size
             and (
                 not ecosystem
@@ -76,8 +79,33 @@ def freshness(folder: Path, now, limit_days=7, ecosystem=None):
         ]
         if not files:
             return {"state": "MISSING"}
+        # Accept only an unambiguous local database manifest with a zoned build timestamp.
+        parents = {p.parent for p in files}
+        if len(parents) == 1:
+            manifest = next(iter(parents)) / "metadata.json"
+            if (
+                manifest.is_file()
+                and not manifest.is_symlink()
+                and manifest.stat().st_size <= 65536
+            ):
+                meta = json.loads(manifest.read_text(encoding="utf8"))
+                if isinstance(meta, dict) and meta.get("built"):
+                    published = datetime.fromisoformat(str(meta["built"]))
+                    if published.tzinfo is None or published > now:
+                        return {"state": "UNKNOWN"}
+                    age = (now - published).total_seconds() / 86400
+                    version = str(meta.get("version", ""))
+                    return {
+                        "state": "STALE" if age > limit_days else "RECENT",
+                        "version": version
+                        if re.fullmatch(r"[0-9A-Za-z_.-]{1,48}", version)
+                        else None,
+                        "built_utc": published.astimezone(UTC).isoformat(),
+                        "basis": "LOCAL_MANIFEST",
+                        "age_days": round(age, 2),
+                    }
         # A recent mtime is not evidence that upstream advisories are up to date.
-        stamp = datetime.fromtimestamp(max(p.stat().st_mtime for p in files), UTC)
+        stamp = datetime.fromtimestamp(min(p.stat().st_mtime for p in files), UTC)
         days = (now - stamp).total_seconds() / 86400
         return {
             "state": "STALE_ESTIMATE"
@@ -86,9 +114,11 @@ def freshness(folder: Path, now, limit_days=7, ecosystem=None):
             if days >= 0
             else "UNKNOWN",
             "mtime_utc": stamp.isoformat(),
+            "basis": "OLDEST_LOCAL_FILE_ESTIMATE",
+            "version": None,
             "age_days_estimate": round(days, 2),
         }
-    except (OSError, OverflowError, ValueError):
+    except (OSError, OverflowError, ValueError, RecursionError):
         return {"state": "UNKNOWN"}
 
 
@@ -204,7 +234,7 @@ def scope(profile, repo, runs):
     ):
         gaps.add("history_unknown_or_incomplete")
     for k, d in obs.get("databases", {}).items():
-        if d["state"] != "RECENT_ESTIMATE":
+        if d["state"] not in {"RECENT", "RECENT_ESTIMATE"}:
             gaps.add(k + ":" + d["state"])
     return {
         "states": states,
