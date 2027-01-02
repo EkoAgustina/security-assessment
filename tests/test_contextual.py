@@ -9,10 +9,18 @@ from types import SimpleNamespace
 import pytest
 
 from oss_assess.collector import build_git_clone_args, inspect_repository
+from oss_assess.compare import compare_assessments
 from oss_assess.contextual import annotate, enrich, evaluate, role, syntax
 from oss_assess.coverage import freshness, rules, scope
 from oss_assess.db import AssessmentStore
 from oss_assess.models import NormalizedFinding, RepoProfile, ScannerRunResult
+from oss_assess.report import (
+    render_html_report,
+    render_json_report,
+    render_markdown_report,
+    render_sarif_report,
+)
+from oss_assess.reviews import applied_view
 from oss_assess.scanners.guarddog import GuardDogAdapter
 from oss_assess.scanners.opengrep import parse_opengrep_json
 from oss_assess.scanners.provenance import (
@@ -23,7 +31,7 @@ from oss_assess.scanners.provenance import (
 from oss_assess.scoring import calculate_risk_summary
 from oss_assess.security import validate_github_url
 from oss_assess.subprocess_runner import CommandResult
-from oss_assess.worker import _run_single_scanner
+from oss_assess.worker import _run_single_scanner, execute_assessment_pipeline
 
 
 def fixture(path="tests/input.sh", severity="CRITICAL", scanner="malcontent", rule="input", **meta):
@@ -256,6 +264,77 @@ def test_sc020_sc023_usage():
     assert "provenance" not in scope(RepoProfile(), repo(), [])["required"]
 
 
+def test_sc021_sc022_sc024_sc027_review_and_exports(client, test_settings):
+    store = client.app.state.store
+    aid = store.create_assessment(repo())
+
+    class Adapter:
+        name = "malcontent"
+        phase = "SCAN"
+
+        def run(self, *args):
+            return run(rows=[fixture(rule="<b>fixture</b>")])
+
+    def clone(_repo, dest, **kw):
+        dest.mkdir()
+        return dest
+
+    execute_assessment_pipeline(
+        aid,
+        repo(),
+        store=store,
+        settings=test_settings,
+        scanners=[Adapter()],
+        cloner=clone,
+        metadata_fetcher=lambda *_: ({}, "OK", None),
+    )
+    for _ in range(2):
+        store = AssessmentStore(test_settings.db_path)
+    data = store.get_assessment(aid)
+    assert data["status"] == "DONE", data.get("error_message")
+    assert data["schema_version"] == 2
+    ctx = data["contextual"]
+    fp = ctx["pending"][0]
+    assert ctx["decision"] == "INSUFFICIENT_EVIDENCE"
+    assert ctx["decision"] in render_markdown_report(data)
+    assert "<b>fixture</b>" not in render_html_report(data)
+    assert json.loads(render_json_report(data))["contextual"] == ctx
+    assert (
+        json.loads(render_sarif_report(data))["runs"][0]["results"][0]["properties"]["contextual"][
+            "fingerprint"
+        ]
+        == fp
+    )
+    url = "/assessments/" + aid
+    assert client.get(url).status_code == 200
+    token = client.cookies.get("oss_csrf")
+    form = {
+        "fingerprint": fp,
+        "action": "CONFIRMED",
+        "reviewer": "QA",
+        "reason": "manual_inspection",
+    }
+    assert client.post(url + "/reviews", data=form).status_code == 403
+    form["csrf_token"] = token
+    assert client.post(url + "/reviews", data=form, follow_redirects=False).status_code == 303
+    new = store.get_assessment(aid)
+    assert new["contextual"]["decision"] == "BLOCK" and new["risk_score"] == data["risk_score"]
+    assert compare_assessments(data, new)["method_changes"]
+    applied_view(new, ctx, new["review_events"], datetime.now(UTC) + timedelta(days=40))
+    assert new["contextual"] == ctx
+    for action in ["SUPPRESS", "REVOKE", "FALSE_POSITIVE", "REOPEN", "ACCEPTED_RISK"]:
+        store.record_review(aid, fp, action, "QA", "manual_inspection", 10)
+        updated = store.get_assessment(aid)
+        if action == "SUPPRESS":
+            assert updated["contextual"]["decision"] == "BLOCK"
+            assert updated["findings"][0]["notification_suppressed"]
+            continue
+        assert updated["contextual"]["index"]["score"] == (
+            0 if action == "FALSE_POSITIVE" else ctx["index"]["score"]
+        )
+    assert len(updated["review_events"]) == 6
+
+
 def test_sc025_monorepo(tmp_path, monkeypatch, test_settings):
     root = test_settings.clones_dir / "fixture"
     p = root / "web"
@@ -287,6 +366,22 @@ def test_preview_uses_separate_history(monkeypatch, test_settings):
     monkeypatch.setenv("OSS_ASSESS_PREVIEW", "1")
     assert original != test_settings.db_path
     assert test_settings.db_path.name == "assessments-preview.db"
+
+
+def test_benchmark_visible_missed_alert_and_split_guard(fixtures_dir):
+    from oss_assess.benchmark import benchmark
+
+    data = json.loads((fixtures_dir / "context_benchmark.json").read_text())
+    report = benchmark(data)
+    assert report == benchmark(data)
+    assert not report["calibrated"]
+    assert report["metrics"]["holdout/normalized"]["unsafe_passed"]["numerator"] == 1
+    assert report["stability"]["rate"] == 1
+    holdout = next(x for x in data["cases"] if x["split"] == "holdout")
+    dev = next(x for x in data["cases"] if x["split"] == "development")
+    holdout["family"] = dev["family"]
+    with pytest.raises(ValueError):
+        benchmark(data)
 
 
 def test_artifact_binding_and_mismatch(test_settings, monkeypatch):
@@ -336,6 +431,16 @@ def test_artifact_binding_and_mismatch(test_settings, monkeypatch):
         == "TAG_MISMATCH"
     )
     assert len(calls) == 1
+
+
+def test_expiry_scope_does_not_carry_between_rulesets():
+    f = fixture()
+    original = enrich(f, ruleset="old").fingerprint
+    updated = evaluate(
+        [f], {"gaps": []}, "source_review", reviews={original: "FALSE_POSITIVE"}, ruleset="new"
+    )
+    assert updated["decision"] == "REVIEW_REQUIRED"
+    assert updated["index"]["score"] > 0
 
 
 def test_history_database_upgrade_keeps_original(test_settings):

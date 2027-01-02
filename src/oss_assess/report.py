@@ -20,7 +20,7 @@ _EXPORT_JINJA_ENV = Environment(
     autoescape=True,
 )
 _SARIF_SCHEMA_URL = "https://json.schemastore.org/sarif-2.1.0.json"
-_HOST_PATH_RE = re.compile(r"(?:/Users/|/private/|/var/|/tmp/|[A-Za-z]:\\)[^\s,;\"']+")
+_HOST_PATH_RE = re.compile(r"(?:/Users/|/home/|/private/|/var/|/tmp/|[A-Za-z]:\\)[^\s,;\"']+")
 _SARIF_LEVEL_MAP: dict[str, str] = {
     "CRITICAL": "error",
     "HIGH": "error",
@@ -30,6 +30,26 @@ _SARIF_LEVEL_MAP: dict[str, str] = {
 }
 
 
+def public_record(value, key=""):
+    """Return a detached export view, leaving the immutable assessment intact."""
+    if isinstance(value, dict):
+        return {k: None if k == "binary_path" else public_record(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [public_record(item, key) for item in value]
+    if isinstance(value, str):
+        text = redact_secrets(value)
+        if key in {"file_path", "source_paths"} and _HOST_PATH_RE.match(text):
+            return Path(text.replace("\\", "/")).name
+        return _HOST_PATH_RE.sub("[local-path]", text)
+    return value
+
+
+def safe_markdown(lines):
+    # No raw HTML or remotely loaded inline images from untrusted scanner text.
+    text = "\n".join(lines).replace("<", "&lt;")
+    return text.replace("![", r"\![").replace("](", r"\]\(")
+
+
 def _md_escape(value: Any) -> str:
     text = str(value if value is not None else "")
     return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
@@ -37,15 +57,20 @@ def _md_escape(value: Any) -> str:
 
 def render_json_report(assessment: dict[str, Any]) -> str:
     """Serialize full assessment results to JSON including the Executive Summary."""
+    assessment = public_record(assessment)
     payload = dict(assessment)
+    payload["scanner_runs"] = [
+        {k: v for k, v in r.items() if k != "binary_path"} | {"binary_path": None}
+        for r in assessment.get("scanner_runs", [])
+    ]
     payload["executive_summary"] = build_executive_summary(assessment)
+    payload["policy_evaluation"] = evaluate_policy(assessment, profile_name="standard").model_dump()
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
-def render_markdown_report(
-    assessment: dict[str, Any], *, policy_profile: str | None = None
-) -> str:
+def render_markdown_report(assessment: dict[str, Any], *, policy_profile: str | None = None) -> str:
     """Generate a structured English Markdown report from assessment data."""
+    assessment = public_record(assessment)
     summary = build_executive_summary(assessment)
     policy = evaluate_policy(assessment, profile_name=policy_profile)
     profile = assessment.get("repo_profile") or {}
@@ -337,6 +362,14 @@ def render_markdown_report(
             if meta.get("source_paths"):
                 srcs = [str(s) for s in meta["source_paths"]]
                 notes.append("Sources: " + ", ".join(srcs[:3]))
+            if meta.get("context"):
+                e = meta["context"]
+                notes.append(
+                    f"{e['classification']} / {e['effective_severity']} / {e['points']} pts"
+                )
+                notes.append(", ".join(e["reason_codes"]))
+                if item.get("notification_suppressed"):
+                    notes.append("Reminder muted")
             if meta.get("cvss_score") is not None:
                 notes.append(f"CVSS: {meta['cvss_score']}")
             if meta.get("tags"):
@@ -359,7 +392,20 @@ def render_markdown_report(
             )
 
     lines.append("")
-    return "\n".join(lines)
+    if ctx := assessment.get("contextual"):
+        lines[2:2] = [
+            "## Experimental adoption review",
+            "",
+            f"Decision **{ctx['decision']}** · index {ctx['index']['score']}"
+            f" · confidence {ctx['assessment_confidence']}",
+            "Coverage gaps " + ", ".join(ctx["coverage"]["gaps"]),
+            f"Groups {ctx['clusters']} from {ctx['occurrences']} occurrences.",
+            f"Model {ctx['model_version']} · profile {ctx['usage_profile']}",
+            f"Blockers {len(ctx['blockers'])} · pending groups {len(ctx['pending'])}",
+            "Active policy remains separate.",
+            "",
+        ]
+    return safe_markdown(lines)
 
 
 def _sanitize_sarif_text(value: Any, *, max_chars: int = 1000) -> str:
@@ -398,6 +444,7 @@ def _sarif_rule_id(finding: dict[str, Any]) -> str:
 
 def render_sarif_report(assessment: dict[str, Any]) -> str:
     """Serialize assessment results to OASIS SARIF 2.1.0 JSON format."""
+    assessment = public_record(assessment)
     scanner_runs: list[dict[str, Any]] = list(assessment.get("scanner_runs") or [])
     all_findings: list[dict[str, Any]] = list(assessment.get("findings") or [])
 
@@ -477,6 +524,9 @@ def render_sarif_report(assessment: dict[str, Any]) -> str:
             }
             if meta.get("cvss_score") is not None:
                 props["cvss_score"] = meta["cvss_score"]
+            if meta.get("context"):
+                props["contextual"] = meta["context"]
+                props["notificationSuppressed"] = bool(finding.get("notification_suppressed"))
             if meta.get("cvss_vector"):
                 props["cvss_vector"] = str(meta["cvss_vector"])
             if (
@@ -507,6 +557,7 @@ def render_sarif_report(assessment: dict[str, Any]) -> str:
         invocation: dict[str, Any] = {
             "executionSuccessful": execution_successful,
             "properties": {
+                "adoptionDecision": assessment.get("contextual", {}).get("decision", "UNKNOWN"),
                 "scannerStatus": status,
                 "phase": str(run.get("phase") or ""),
             },
@@ -544,6 +595,7 @@ def render_html_report(
     policy_profile: str | None = None,
 ) -> str:
     """Render a self-contained, autoescaped HTML executive report (zero scripts/CDNs)."""
+    assessment = public_record(assessment)
     executive_summary = build_executive_summary(assessment)
     if policy_evaluation is None:
         policy_data = evaluate_policy(assessment, profile_name=policy_profile).model_dump()
@@ -631,6 +683,8 @@ def render_comparison_markdown(comparison: dict[str, Any]) -> str:
             )
         lines.append("")
 
+    if comparison.get("method_changes"):
+        lines.extend(["Method or scope warning · " + ", ".join(comparison["method_changes"]), ""])
     if comparison.get("coverage_changed") and comparison.get("coverage_warning"):
         lines.extend(
             [
@@ -788,4 +842,4 @@ def render_comparison_markdown(comparison: dict[str, Any]) -> str:
                 )
             lines.append("")
 
-    return "\n".join(lines)
+    return safe_markdown(lines)

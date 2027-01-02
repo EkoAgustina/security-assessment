@@ -9,6 +9,7 @@ import math
 import re
 import tokenize
 from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
 
 from oss_assess.models import Evidence, NormalizedFinding, Severity
@@ -19,7 +20,31 @@ from oss_assess.scoring import (
     _compute_finding_likelihood,
 )
 
-MODEL = "contextual_v2.0-experimental"
+MODEL = "contextual_v2.1-experimental"
+
+
+@dataclass(frozen=True)
+class Weights:
+    """Offline experiments may override these. Production always uses the frozen defaults."""
+
+    test: float = 0.35
+    comment: float = 0.10
+    vendor: float = 0.25
+    group_tail: tuple[float, float] = (0.20, 0.10)
+    domain_tail: tuple[float, float] = (0.15, 0.05)
+
+    def __post_init__(self):
+        if any(
+            not 0 <= w <= 1
+            for w in (self.test, self.comment, self.vendor, *self.group_tail, *self.domain_tail)
+        ):
+            raise ValueError("Weights must be finite fractions")
+        if any(len(pair) != 2 or pair[0] < pair[1] for pair in (self.group_tail, self.domain_tail)):
+            raise ValueError("Expected two descending tail weights")
+
+
+DEFAULT_WEIGHTS = Weights()
+
 POLICY = "adoption_v2.0-shadow"
 BEHAVIOR = {"malcontent", "guarddog", "malcontent-diff"}
 ROLES = {
@@ -290,10 +315,13 @@ def annotate(root, repo, profile, findings, folder):
             budget -= len(data)
             identity = hashlib.sha256(data).hexdigest()
             if ref:
-                if ref["component"].lower() == "sqlite":
-                    version = re.search(rb'(?m)^#define\s+SQLITE_VERSION\s+"([0-9.]+)"', data)
-                    if version and version[1].decode() != ref["version"]:
-                        ref = None
+                # Generic C library version declaration. The operator hash remains mandatory.
+                component = re.sub(r"[^A-Za-z0-9_]", "_", ref["component"]).upper().encode()
+                match = re.search(
+                    rb"(?m)^#define\s+" + re.escape(component) + rb'_VERSION\s+"([0-9.]+)"', data
+                )
+                if match and match[1].decode() != ref["version"]:
+                    ref = None
             if ref:
                 vendor = "VERIFIED_UNMODIFIED" if identity == ref["sha256"] else "VENDOR_UNVERIFIED"
             if name.endswith(".c"):
@@ -343,7 +371,9 @@ def annotate(root, repo, profile, findings, folder):
             }
 
 
-def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
+def enrich(
+    f: NormalizedFinding, usage="unspecified", review="", *, ruleset="", weights=DEFAULT_WEIGHTS
+):
     m = f.metadata
     facts = m.get("local_facts", {})
     path = PurePosixPath(f.file_path.replace("\\", "/")).as_posix() if f.file_path else ""
@@ -378,6 +408,8 @@ def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
         facts.get("entry_reference"),
         facts.get("syntax"),
         ruleset,
+        MODEL,
+        asdict(weights),
         f.severity,
     ]
     fp = digest(identity)
@@ -397,13 +429,13 @@ def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
             confidence = max(confidence, 0.35)
         elif syn == "COMMENT" or file_role == "DOC":
             cls = "LIKELY_FALSE_POSITIVE"
-            confidence *= 0.10
+            confidence *= weights.comment
             reasons.append("NON_EXECUTABLE_CONTEXT")
         elif file_role in {"TEST", "FIXTURE", "EXAMPLE"} and usage not in {
             "ci_execution",
             "build_from_source",
         }:
-            exposure = 0.35
+            exposure = weights.test
             reasons.append("TEST_OR_SAMPLE")
         if (
             vendor == "VERIFIED_UNMODIFIED"
@@ -411,7 +443,7 @@ def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
             and syn != "CALL_CANDIDATE"
             and (syn == "COMMENT" or rule.startswith("sus/"))
         ):
-            exposure *= 0.25
+            exposure *= weights.vendor
             reasons.append("KNOWN_VENDOR_TEXT")
         if high:
             effective = Severity.HIGH if entry else Severity.MEDIUM
@@ -449,11 +481,21 @@ def enrich(f: NormalizedFinding, usage="unspecified", review="", *, ruleset=""):
     if review:
         reasons.append(review)
     gate = effective == Severity.CRITICAL and strength == "STRONG"
-    impact, _ = _compute_finding_impact(f)
+    impact, impact_source = _compute_finding_impact(f)
     needs = review not in {"CONFIRMED", "FALSE_POSITIVE"} and (
-        high or f.scanner == "gitleaks" or (entry and sev == Severity.MEDIUM)
+        high
+        or f.scanner == "gitleaks"
+        or (entry and sev == Severity.MEDIUM)
+        or (f.scanner in {"osv-scanner", "grype"} and sev in {Severity.INFO, Severity.MEDIUM})
+        or (f.scanner == "opengrep" and sev == Severity.MEDIUM)
+        or (syn == "CALL_CANDIDATE" and sev == Severity.MEDIUM)
     )
     return Evidence(
+        usage_profile=usage,
+        impact=impact,
+        impact_source=impact_source,
+        confidence_weight=confidence,
+        exposure_weight=exposure,
         original_severity=sev,
         effective_severity=effective,
         evidence_strength=strength,
@@ -521,7 +563,7 @@ def clusters(rows):
         e.sources = sorted(sources[e.cluster_id])
 
 
-def aggregate(rows, *, context=True, legacy=False):
+def aggregate(rows, *, context=True, legacy=False, weights=DEFAULT_WEIGHTS, path_only=False):
     grouped = defaultdict(dict)
     for f, e in rows:
         domain = SCANNER_TO_DOMAIN.get(f.scanner, "source_code")
@@ -530,6 +572,8 @@ def aggregate(rows, *, context=True, legacy=False):
             if context
             else 100 * _compute_finding_impact(f)[0] * _compute_finding_likelihood(f)
         )
+        if path_only and f.scanner in BEHAVIOR and e.file_role in {"TEST", "FIXTURE", "EXAMPLE"}:
+            risk *= weights.test
         grouped[domain][e.cluster_id] = max(risk, grouped[domain].get(e.cluster_id, 0))
     scores = {}
     leaders = {}
@@ -552,13 +596,13 @@ def aggregate(rows, *, context=True, legacy=False):
             )
         else:
             scores[domain] = min(
-                100, sum(a * b for a, b in zip(vals, [1, 0.20, 0.10], strict=False))
+                100, sum(a * b for a, b in zip(vals, [1, *weights.group_tail], strict=False))
             )
     top = sorted(scores.values(), reverse=True)
     raw = (
         100 * (1 - math.prod(1 - x / 100 for x in top))
         if legacy
-        else sum(a * b for a, b in zip(top, [1, 0.15, 0.05], strict=False))
+        else sum(a * b for a, b in zip(top, [1, *weights.domain_tail], strict=False))
     )
     if not context:
         cap = (
@@ -581,16 +625,24 @@ def aggregate(rows, *, context=True, legacy=False):
         "cap": cap,
         "domains": {k: round(v, 2) for k, v in scores.items()},
         "leaders": leaders,
+        "excluded_by_top_k": 0 if legacy else sum(max(0, len(v) - 3) for v in grouped.values()),
+        "domains_outside_top_k": 0 if legacy else max(0, len(top) - 3),
+        "limited": raw > cap,
+        "gate": "strong_critical"
+        if context and cap == 100
+        else "unconfirmed"
+        if context
+        else "legacy",
     }
 
 
-def evaluate(findings, coverage, usage, *, reviews=None, ruleset=""):
+def evaluate(findings, coverage, usage, *, reviews=None, ruleset="", weights=DEFAULT_WEIGHTS):
     rows = []
     for f in findings:
-        e = enrich(f, usage, ruleset=ruleset)
+        e = enrich(f, usage, ruleset=ruleset, weights=weights)
         review = (reviews or {}).get(e.fingerprint)
         if review:
-            e = enrich(f, usage, review, ruleset=ruleset)
+            e = enrich(f, usage, review, ruleset=ruleset, weights=weights)
         rows.append((f, e))
     clusters(rows)
     block = set()
@@ -617,12 +669,21 @@ def evaluate(findings, coverage, usage, *, reviews=None, ruleset=""):
     warn = bool(gaps or pending or unreviewed or block)
     return {
         "model_version": MODEL,
+        "config_version": digest([MODEL, POLICY, asdict(weights)]),
+        "calibration": "UNVALIDATED_HEURISTIC",
+        "active_policy": "legacy_v1",
         "policy_version": POLICY,
         "usage_profile": usage,
         "ruleset_version": ruleset,
         "assessment_confidence": "LIMITED" if gaps else "STATIC_ONLY",
         "decision": decision,
         "blockers": sorted(block),
+        "actions": (
+            (["Resolve confirmed blockers before integration."] if block else [])
+            + (["Complete required checks or document the remaining uncertainty."] if gaps else [])
+            + (["Inspect unresolved groups in the intended execution context."] if pending else [])
+            + (["Continue to the next review step."] if not warn else [])
+        ),
         "pending": sorted(pending),
         "coverage": coverage,
         "shadow_policy": {
@@ -633,5 +694,5 @@ def evaluate(findings, coverage, usage, *, reviews=None, ruleset=""):
         "occurrences": len(rows),
         "unique": len({e.fingerprint for _, e in rows}),
         "clusters": len({e.cluster_id for _, e in rows}),
-        "index": aggregate(rows),
+        "index": aggregate(rows, weights=weights),
     }

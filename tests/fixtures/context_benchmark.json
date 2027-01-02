@@ -1,5 +1,5 @@
 {
-  "version": "synthetic-1",
+  "version": "synthetic-2",
   "seed": 0,
   "cases": [
     {
@@ -16,7 +16,10 @@
       "adapter": "normalized",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "baseline",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "missing",
@@ -34,7 +37,10 @@
         "language_gap"
       ],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "coverage",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "doc",
@@ -62,7 +68,10 @@
       "adapter": "normalized",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "documentation",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "unit-test",
@@ -90,7 +99,10 @@
       "adapter": "normalized",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "behavior",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "build",
@@ -118,7 +130,10 @@
       "adapter": "normalized",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "behavior",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "input-secret",
@@ -140,7 +155,10 @@
       "adapter": "gitleaks",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "gitleaks",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "empty-secret",
@@ -156,7 +174,10 @@
       "adapter": "gitleaks",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "gitleaks",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "empty-source",
@@ -174,7 +195,10 @@
       "adapter": "opengrep",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "opengrep",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "provider",
@@ -196,7 +220,10 @@
       "adapter": "gitleaks",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "gitleaks",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "workflow",
@@ -224,7 +251,10 @@
       "adapter": "normalized",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "ci",
+      "size": "fixture",
+      "project_type": "library_integration"
     },
     {
       "id": "missing-positive",
@@ -240,7 +270,40 @@
       "adapter": "normalized",
       "gaps": [],
       "version": "fixture-v1",
-      "source": "synthetic design brief"
+      "source": "synthetic design brief",
+      "category": "blind-spot",
+      "size": "fixture",
+      "project_type": "library_integration"
+    },
+    {
+      "id": "info-doc",
+      "review": "labelled",
+      "family": "empty",
+      "split": "development",
+      "usage": "library_integration",
+      "input": [
+        {
+          "scanner": "malcontent",
+          "finding_id": "doc-example",
+          "file_path": "docs/usage.md",
+          "category": "documentation",
+          "severity": "INFO",
+          "title": "Informational note"
+        }
+      ],
+      "expected_alert": false,
+      "unsafe": false,
+      "expected_decision": "ELIGIBLE_FOR_NEXT_STEP",
+      "reason": "A non-sensitive informational note should preserve the empty-input decision and index.",
+      "adapter": "normalized",
+      "gaps": [],
+      "version": "fixture-v1",
+      "source": "synthetic design brief",
+      "category": "baseline",
+      "size": "fixture",
+      "project_type": "library_integration",
+      "unchanged_from": "empty"
     }
-  ]
+  ],
+  "source": "synthetic"
 }

@@ -954,3 +954,9 @@ code {
 .row-coverage-mismatch {
   background: #fffdf5;
 }
+
+/* Keep long evidence labels and review controls contained on narrow screens. */
+#review label { display: grid; gap: .25rem; margin-block: .7rem; min-width: 0; }
+#review select, #review input, #usage, #history { max-width: 100%; min-width: 0; padding: .5rem; }
+#review select { width: 100%; }
+.card details p, .card small { overflow-wrap: anywhere; }

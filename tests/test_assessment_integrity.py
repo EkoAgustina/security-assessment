@@ -145,3 +145,107 @@ def test_syntax_and_nested_entrypoint(tmp_path):
         ("print('word')", "CALL_CANDIDATE"),
     ]:
         assert syntax("t.py", s, 1) == kind
+
+
+def test_bounded_weights_determinism_and_gate():
+    import random
+
+    from oss_assess.contextual import Weights, enrich, evaluate
+    from oss_assess.models import NormalizedFinding
+
+    with pytest.raises(ValueError):
+        Weights(test=float("nan"))
+    with pytest.raises(ValueError):
+        Weights(domain_tail=(0.1, 0.3))
+    fs = [
+        NormalizedFinding(
+            scanner="opengrep",
+            file_path=f"mod{i}.py",
+            title="sample",
+            finding_id=f"sc-{i}",
+            category="review",
+            severity="MEDIUM",
+        )
+        for i in range(14)
+    ]
+    outputs = [evaluate(fs[:i], {"gaps": []}, "library_integration") for i in range(15)]
+    scores = [r["index"]["score"] for r in outputs]
+    assert scores == sorted(scores) and scores[-1] <= 100
+    assert outputs[-1]["index"]["excluded_by_top_k"] == 11
+    random.Random(23).shuffle(fs)
+    assert outputs[-1] == evaluate(fs, {"gaps": []}, "library_integration")
+    fs[0].severity = "CRITICAL"
+    fp = enrich(fs[0]).fingerprint
+    new = evaluate(fs, {"gaps": ["test"]}, "library_integration", reviews={fp: "CONFIRMED"})
+    assert new["decision"] == "BLOCK" and new["index"]["cap"] == 100
+    assert new["shadow_policy"] == {"standard": "FAIL", "strict": "FAIL", "advisory": "WARN"}
+
+
+def test_all_profiles_and_release_requirements():
+    from oss_assess.coverage import scope
+    from oss_assess.models import RepoProfile
+
+    repo = validate_github_url("https://github.com/org/pkg")
+    profile = RepoProfile(has_github_workflows=True, detected_ecosystems=["PyPI"])
+    for usage in (
+        "library_integration",
+        "source_review",
+        "build_from_source",
+        "ci_execution",
+        "release_binary",
+    ):
+        req = scope(profile, repo.model_copy(update={"usage": usage}), [])["required"]
+        assert ("provenance" in req) == (usage == "release_binary")
+        assert ("actionlint" in req) == (usage == "ci_execution")
+        assert ("guarddog" in req) == (usage not in {"source_review", "release_binary"})
+
+
+def test_review_does_not_demote_confirmed_risk():
+    from oss_assess.contextual import evaluate
+    from oss_assess.models import NormalizedFinding
+    from oss_assess.reviews import applied_view, make_event
+
+    f = NormalizedFinding(
+        scanner="malcontent",
+        file_path="tests/check.sh",
+        title="sample",
+        finding_id="a",
+        category="review",
+        severity="CRITICAL",
+    )
+    baseline = evaluate([f], {"gaps": []}, "ci_execution")
+    data = {"findings": [f.model_dump(mode="json")]}
+    events = []
+    for action in ["CONFIRMED", "ACCEPTED_RISK", "SUPPRESS"]:
+        values = make_event(action, "QA", "manual_inspection", 2)
+        events.append(
+            dict(fingerprint=baseline["pending"][0], action=action, expires_utc=values[-1])
+        )
+    applied_view(data, baseline, events)
+    assert data["contextual"]["decision"] == "BLOCK"
+    assert data["findings"][0]["risk_accepted"] and data["findings"][0]["notification_suppressed"]
+
+
+def test_exports_sanitize_sensitive_content_without_mutating_input():
+    from oss_assess.report import public_record, safe_markdown
+
+    token = "ghp_" + "x" * 22
+    sample = {
+        "binary_path": "/tmp/tools/test",
+        "description": token + " /home/sample/path",
+        "findings": [{"file_path": r"C:\Users\example\src.py"}],
+    }
+    exported = public_record(sample)
+    assert exported["binary_path"] is None and token not in str(exported)
+    assert "/home/sample" not in str(exported) and "example" not in str(exported)
+    assert token in sample["description"]
+    assert "<script" not in safe_markdown(["<script>", "![x](https://example.invalid/)"])
+    assert "](https:" not in safe_markdown(["![x](https://example.invalid/)"])
+
+
+def test_context_disabled_keeps_legacy_results(monkeypatch, tmp_path):
+    from oss_assess.config import AppSettings
+
+    monkeypatch.setenv("OSS_ASSESS_CONTEXTUAL", "0")
+    monkeypatch.setenv("OSS_ASSESS_DATA_DIR", str(tmp_path))
+    assert not AppSettings.from_env().contextual_enabled

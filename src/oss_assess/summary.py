@@ -321,11 +321,7 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
     if isinstance(sbom_summary, dict) and sbom_summary.get("component_count") is not None:
         comp_cnt = int(sbom_summary.get("component_count") or 0)
         lic_counts = sbom_summary.get("license_counts") or {}
-        top_lics = [
-            f"{lic} ({cnt})"
-            for lic, cnt in list(lic_counts.items())[:3]
-            if lic and cnt
-        ]
+        top_lics = [f"{lic} ({cnt})" for lic, cnt in list(lic_counts.items())[:3] if lic and cnt]
         lic_suffix = f"; top licenses: {', '.join(top_lics)}" if top_lics else ""
         sbom_note = f" CycloneDX SBOM cataloged {comp_cnt} component(s){lic_suffix}."
 
@@ -362,9 +358,7 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
             {
                 "domain": "Third-Party Dependencies",
                 "severity_badge": "PASS",
-                "what_found": (
-                    f"No dependency vulnerabilities were reported.{sbom_note}"
-                ),
+                "what_found": (f"No dependency vulnerabilities were reported.{sbom_note}"),
                 "significance": (
                     "An offline CycloneDX SBOM inventory is available for downstream license and "
                     "supply-chain auditing."
@@ -431,9 +425,7 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
         )
         top_rules = _format_counted_list(rule_counter.most_common(3))
         high_sast = sum(
-            1
-            for f in sast_findings
-            if str(f.get("severity") or "").upper() in {"CRITICAL", "HIGH"}
+            1 for f in sast_findings if str(f.get("severity") or "").upper() in {"CRITICAL", "HIGH"}
         )
         key_findings.append(
             {
@@ -729,6 +721,14 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
             + "."
         )
 
+    if ctx := assessment.get("contextual"):
+        recommended_actions = ctx.get("actions", []) + recommended_actions
+        limitations.append(
+            "Experimental adoption review: "
+            + ctx["decision"]
+            + ". This static review cannot certify runtime safety."
+        )
+        limitations.extend(ctx["coverage"]["gaps"])
     return {
         "headline": headline,
         "overview": overview,

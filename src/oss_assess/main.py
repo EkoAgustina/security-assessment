@@ -23,6 +23,7 @@ from oss_assess.policy import (
     normalize_policy_profile,
 )
 from oss_assess.report import (
+    public_record,
     render_comparison_json,
     render_comparison_markdown,
     render_html_report,
@@ -292,6 +293,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         repo_url: Annotated[str, Form()] = "",
         ref: Annotated[str, Form()] = "",
         base_ref: Annotated[str, Form()] = "",
+        usage: Annotated[str, Form()] = "unspecified",
+        history: Annotated[str, Form()] = "snapshot",
+        artifact: Annotated[str, Form()] = "",
+        target_platform: Annotated[str, Form()] = "",
+        target_arch: Annotated[str, Form()] = "",
+        target_format: Annotated[str, Form()] = "",
         csrf_token: Annotated[str, Form()] = "",
         scanners: Annotated[list[str] | None, Form()] = None,
     ) -> Response:
@@ -339,6 +346,22 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 selected_scanners_value=selected_ordered,
             )
 
+        try:
+            parsed_repo = type(parsed_repo).model_validate(
+                {
+                    **parsed_repo.model_dump(),
+                    "usage": usage,
+                    "history": history,
+                    "artifact": artifact.strip(),
+                    "target_platform": target_platform,
+                    "target_arch": target_arch,
+                    "target_format": target_format,
+                }
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail="Invalid profile, history or asset name."
+            ) from exc
         assessment_id = store.create_assessment(parsed_repo, selected_scanners=selected_ordered)
         worker.enqueue(assessment_id, parsed_repo, selected_scanners=selected_ordered)
         return RedirectResponse(url=f"/assessments/{assessment_id}", status_code=303)
@@ -390,10 +413,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 detail="Base and target assessments must be different.",
             )
         active_policy = _resolve_policy_param(policy)
-        base_assessment = store.get_assessment(safe_base)
+        base_assessment = public_record(store.get_assessment(safe_base))
         if base_assessment is None:
             raise HTTPException(status_code=404, detail="Base assessment not found.")
-        target_assessment = store.get_assessment(safe_target)
+        target_assessment = public_record(store.get_assessment(safe_target))
         if target_assessment is None:
             raise HTTPException(status_code=404, detail="Target assessment not found.")
         if base_assessment.get("status") in {"QUEUED", "RUNNING"} or target_assessment.get(
@@ -489,6 +512,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Assessment not found.")
 
         csrf_token, is_new = _get_or_issue_csrf_token(request)
+        assessment = public_record(assessment)
         findings = assessment.get("findings", [])
         scanners = sorted({f["scanner"] for f in findings})
         is_done = assessment.get("status") == "DONE"
@@ -547,6 +571,27 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             _set_csrf_cookie(response, csrf_token)
         return response
 
+    @app.post("/assessments/{assessment_id}/reviews")
+    def review(
+        request: Request,
+        assessment_id: str,
+        csrf_token: str = Form(""),
+        fingerprint: str = Form(""),
+        action: str = Form(""),
+        reviewer: str = Form(""),
+        reason: str = Form(""),
+        days: int = Form(30),
+    ):
+        _check_csrf(request, csrf_token)
+        safe_id = _validate_assessment_id(assessment_id)
+        try:
+            store.record_review(safe_id, fingerprint, action, reviewer, reason, days)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail="Check the finding, review options and expiry."
+            ) from exc
+        return RedirectResponse(url=f"/assessments/{safe_id}", status_code=303)
+
     @app.post("/assessments/{assessment_id}/delete")
     def delete_assessment(
         request: Request,
@@ -570,7 +615,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         assessment = store.get_assessment(safe_id)
         if assessment is None:
             raise HTTPException(status_code=404, detail="Assessment not found.")
-        payload = dict(assessment)
+        payload = public_record(assessment)
         payload["policy_evaluation"] = evaluate_policy(
             assessment, profile_name=active_policy
         ).model_dump()
@@ -667,7 +712,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     @app.get("/api/scanners")
     def api_scanners() -> JSONResponse:
         availability = collect_scanner_availability(active_settings)
-        return JSONResponse(content=[item.model_dump() for item in availability])
+        return JSONResponse(content=public_record([item.model_dump() for item in availability]))
 
     return app
 

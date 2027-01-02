@@ -376,8 +376,41 @@ class AssessmentStore:
         data["findings"] = parsed_findings
         baseline = data["repo_profile"].get("observations", {}).get("assessment")
         if baseline:
-            data["contextual"] = baseline
+            from oss_assess.reviews import applied_view
+
+            with self._connect() as conn:
+                events = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM review_events WHERE assessment_id=? ORDER BY id",
+                        (assessment_id,),
+                    )
+                ]
+            applied_view(data, baseline, events)
         return data
+
+    def record_review(self, assessment_id, fingerprint, action, reviewer, reason, days):
+        from oss_assess.contextual import MODEL
+        from oss_assess.reviews import make_event
+
+        item = self.get_assessment(assessment_id)
+        if not item or item["status"] != "DONE" or "contextual" not in item:
+            raise ValueError("Assessment not available")
+        if item["contextual"].get("model_version") != MODEL:
+            raise ValueError("New assessment required for this model")
+        if not any(
+            f["metadata"].get("context", {}).get("fingerprint") == fingerprint
+            for f in item["findings"]
+        ):
+            raise ValueError("Unknown evidence")
+        values = make_event(action, reviewer, reason, days)
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO review_events
+            (assessment_id,fingerprint,action,reviewer,reason,created_utc,expires_utc)
+            VALUES (?,?,?,?,?,?,?)""",
+                (assessment_id, fingerprint, *values),
+            )
 
     def delete_assessment(self, assessment_id: str) -> bool:
         with self._connect() as conn:

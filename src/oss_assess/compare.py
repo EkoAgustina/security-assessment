@@ -204,13 +204,9 @@ def _compare_scanner_coverage(
 
     warning_parts: list[str] = []
     if scanners_only_in_base:
-        warning_parts.append(
-            "completed only in Base: " + ", ".join(scanners_only_in_base)
-        )
+        warning_parts.append("completed only in Base: " + ", ".join(scanners_only_in_base))
     if scanners_only_in_target:
-        warning_parts.append(
-            "completed only in Target: " + ", ".join(scanners_only_in_target)
-        )
+        warning_parts.append("completed only in Target: " + ", ".join(scanners_only_in_target))
 
     coverage_warning = (
         "Scanner coverage differs between Base and Target ("
@@ -416,9 +412,7 @@ def _index_sbom_components(
     return normalized, license_counts
 
 
-def _compare_sboms(
-    base_id: str, target_id: str, sboms_dir: Path | None
-) -> dict[str, Any]:
+def _compare_sboms(base_id: str, target_id: str, sboms_dir: Path | None) -> dict[str, Any]:
     base_sbom, base_err = _load_sbom_json(base_id, sboms_dir)
     target_sbom, target_err = _load_sbom_json(target_id, sboms_dir)
 
@@ -521,9 +515,7 @@ def _compare_sboms(
                 }
             )
 
-    newly_introduced_copyleft = sorted(
-        lic for lic in added_licenses if _is_strong_copyleft(lic)
-    )
+    newly_introduced_copyleft = sorted(lic for lic in added_licenses if _is_strong_copyleft(lic))
 
     return {
         "available": True,
@@ -600,7 +592,37 @@ def compare_assessments(
         sboms_dir,
     )
 
+    base_ctx = base_assessment.get("contextual", {})
+    target_ctx = target_assessment.get("contextual", {})
+    changes = [
+        key
+        for key in (
+            "usage_profile",
+            "config_version",
+            "model_version",
+            "ruleset_version",
+            "policy_version",
+            "coverage",
+        )
+        if base_ctx.get(key) != target_ctx.get(key)
+    ]
+    observations = [
+        (a.get("repo_profile") or {}).get("observations", {})
+        for a in (base_assessment, target_assessment)
+    ]
+    for field in ("requested_distribution", "age_limit_days", "rule_matrix"):
+        if observations[0].get(field) != observations[1].get(field):
+            changes.append(field)
+    histories = [obs.get("history", {}) for obs in observations]
+    if any(histories[0].get(k) != histories[1].get(k) for k in ("requested", "shallow")):
+        changes.append("history_scope")
+    if not base_ctx or not target_ctx:
+        changes.append("context unavailable")
+    if base_assessment.get("review_events") or target_assessment.get("review_events"):
+        changes.append("review history")
     return {
+        "method_changes": changes,
+        "adoption": [c.get("decision", "UNKNOWN") for c in [base_ctx, target_ctx]],
         "policy_profile": active_policy,
         "base": _assessment_meta_summary(base_assessment),
         "target": _assessment_meta_summary(target_assessment),

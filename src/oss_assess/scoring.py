@@ -325,8 +325,15 @@ def _deduplicate_dependency_entries(
     return [entries[i] for i in selected_indices]
 
 
-def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
+def calculate_risk_summary(
+    runs: Sequence[ScannerRunResult],
+    *,
+    volume_decay: float = VOLUME_DECAY_LAMBDA,
+    likelihood_scale=None,
+) -> RiskSummary:
     """Compute Multi-Domain Probabilistic Risk Score with honest coverage and evidence gates."""
+    if not 0 <= volume_decay <= 1:
+        raise ValueError("Invalid volume decay")
     severity_counts = {sev.value: 0 for sev in Severity}
     status_counts = {status.value: 0 for status in ScannerStatus}
     domain_entries: dict[str, list[tuple[NormalizedFinding, float, float, float, str]]] = {}
@@ -351,6 +358,11 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
 
             impact, impact_source = _compute_finding_impact(finding)
             likelihood = _compute_finding_likelihood(finding)
+            if likelihood_scale is not None:
+                scale = likelihood_scale(finding)
+                if not 0 <= scale <= 1:
+                    raise ValueError("Invalid likelihood scale")
+                likelihood *= scale
             risk_i = impact * likelihood
 
             if finding.severity in {Severity.CRITICAL, Severity.HIGH} and likelihood >= 0.35:
@@ -389,9 +401,7 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         peak_risk = sorted_risks[0]
         effective_cap = min(ceiling, peak_risk + cfg.delta)
         if len(sorted_risks) > 1:
-            amplification = 1.0 - math.prod(
-                1.0 - VOLUME_DECAY_LAMBDA * r_k for r_k in sorted_risks[1:]
-            )
+            amplification = 1.0 - math.prod(1.0 - volume_decay * r_k for r_k in sorted_risks[1:])
         else:
             amplification = 0.0
         domain_risk = min(ceiling, peak_risk + max(0.0, effective_cap - peak_risk) * amplification)

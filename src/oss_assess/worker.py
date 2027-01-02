@@ -171,10 +171,13 @@ def execute_assessment_pipeline(
 
         coverage = collect(cloned_path, profile, repo, results, settings, active_runner)
         findings = [f for run in results for f in run.findings]
-        annotate(cloned_path, repo, profile, findings, settings.data_dir)
-        profile.observations["assessment"] = evaluate(
-            findings, coverage, repo.usage, ruleset=profile.observations["ruleset_version"]
-        )
+        if settings.contextual_enabled:
+            annotate(cloned_path, repo, profile, findings, settings.data_dir)
+            profile.observations["assessment"] = evaluate(
+                findings, coverage, repo.usage, ruleset=profile.observations["ruleset_version"]
+            )
+        else:
+            profile.observations["shadow_disabled"] = True
         summary = calculate_risk_summary(results)
         profile.observations["legacy_trace"] = summary.trace
         store.save_results(

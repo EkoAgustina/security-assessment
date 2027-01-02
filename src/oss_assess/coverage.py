@@ -174,6 +174,8 @@ def scope(profile, repo, runs):
     na = set()
     if profile.has_github_workflows:
         required.add("zizmor")
+        if repo.usage == "ci_execution":
+            required.add("actionlint")
     else:
         na.update({"zizmor", "actionlint"})
     if profile.has_iac_files:
@@ -182,6 +184,10 @@ def scope(profile, repo, runs):
         na.add("trivy")
     if profile.detected_ecosystems:
         required.update({"osv-scanner", "grype", "syft"})
+    if repo.usage in {"build_from_source", "ci_execution", "library_integration"} and any(
+        e.lower() in {"npm", "pypi", "go"} for e in profile.detected_ecosystems
+    ):
+        required.add("guarddog")
     if repo.base_ref:
         required.add("malcontent-diff")
         if not obs.get("base_history", {}).get("head"):
@@ -238,6 +244,18 @@ def scope(profile, repo, runs):
             gaps.add(k + ":" + d["state"])
     return {
         "states": states,
+        "mode": "upgrade" if repo.base_ref else "snapshot",
+        "execution_status": {r.scanner_name: str(r.status) for r in runs},
+        "scope_status": {
+            k: "COMPLETE"
+            if v in {"PASS", "FINDINGS"}
+            else "FAILED"
+            if v in {"ERROR", "TIMEOUT"}
+            else "UNKNOWN"
+            if v == "SKIPPED"
+            else v
+            for k, v in states.items()
+        },
         "required": sorted(required),
         "unsupported": unsupported,
         "gaps": sorted(gaps),

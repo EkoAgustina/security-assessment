@@ -45,6 +45,25 @@
         >
       </div>
       <div class="form-row form-row-compact">
+        <label for="usage">Intended use</label>
+        <select name="usage" id="usage">
+        {% for name in ["unspecified","source_review","build_from_source","library_integration","release_binary","ci_execution"] %}
+        <option value="{{ name }}">{{ name|replace("_"," ")|title }}</option>
+        {% endfor %}</select>
+        <label for="history">Git history (selected branch only)</label>
+        <select name="history" id="history"><option value="snapshot">Snapshot</option><option value="recent">Up to 100 commits</option><option value="full">Full selected branch</option></select>
+        <label for="artifact">Exact release filename including platform (use tag as ref)</label>
+        <input id="artifact" name="artifact" maxlength="200" placeholder="Optional, e.g. app-linux-amd64.tar.gz">
+        {% for field, label, choices in [
+          ('target_platform','Release platform',['linux','windows','macos']),
+          ('target_arch','Release architecture',['amd64','arm64','386']),
+          ('target_format','Distribution format',['zip','tar.gz','tgz','tar.xz','exe','dmg','deb','rpm','msi'])] %}
+        <label for="{{ field }}">{{ label }}</label>
+        <select name="{{ field }}" id="{{ field }}">
+          <option value="">Unspecified</option>
+          {% for choice in choices %}<option>{{ choice }}</option>{% endfor %}
+        </select>
+        {% endfor %}
         <label for="base_ref">Base Ref / Tag (optional, for behavioral diff)</label>
         <input
           id="base_ref"
@@ -232,6 +251,9 @@
             <td><span class="badge badge-{{ item.status|lower }}">{{ item.status }}</span></td>
             <td>
               <strong>{{ item.risk_score }}/100</strong>
+              {% if item.repo_profile.observations and item.repo_profile.observations.assessment %}
+              <small>Initial review · {{ item.repo_profile.observations.assessment.decision|replace('_',' ') }}</small>
+              {% endif %}
               <span class="badge badge-risk-{{ item.risk_level|lower }}">{{ item.risk_level }}</span>
             </td>
             <td>{{ item.total_findings }}</td>

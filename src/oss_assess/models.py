@@ -136,6 +136,11 @@ class ScannerRunResult(BaseModel):
 
 
 class Evidence(BaseModel):
+    usage_profile: str = "unspecified"
+    impact: float = Field(0, ge=0, le=1)
+    impact_source: str = "unknown"
+    confidence_weight: float = Field(0, ge=0, le=1)
+    exposure_weight: float = Field(0, ge=0, le=1)
     original_severity: Severity
     effective_severity: Severity
     evidence_strength: Literal["WEAK", "MODERATE", "STRONG"]
