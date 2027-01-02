@@ -2,18 +2,26 @@
 
 A local, on-demand, cross-platform (macOS / Linux / Windows) web application for running static security, SAST, and capability assessments on public GitHub repositories via `http://127.0.0.1:8000`.
 
+## Contextual security review
+
+Choose an intended use and the Git history depth before starting a scan. The default snapshot requests one commit. Recent requests depth 100. Full follows the selected branch. Provide a base ref for upgrade comparisons. For release binaries, select a tag and exact artifact filename.
+
+The **Adoption review** panel is experimental. Look at evidence gaps and unresolved groups before using the priority index. The existing policy remains active. Neither a low score nor a successful scanner run certifies runtime safety. See [implementation, coverage matrix and validation](docs/IMPLEMENTATION_PROGRESS.md) for configuration, benchmarks, review expiry, limitations and rollback.
+
+To try the changes with separate SQLite history on macOS or Linux, run the application with OSS_ASSESS_PREVIEW=1. For fully separate scanner and cache directories, choose a new OSS_ASSESS_DATA_DIR. Back up existing data before opening the main database.
+
 ## Capabilities
 1. **Repository Collector:** Safe `git clone` with `core.hooksPath=/dev/null`, submodules disabled, and sanitized environment.
-2. **OpenSSF Scorecard & Release Provenance (`gh` / `cosign`):** Optional `FETCH`-phase supply-chain governance checks and GitHub Artifact Attestation / Cosign signature verification on the latest public release (missing provenance is recorded as a `LOW` supply-chain warning, never an automatic malware verdict).
+2. **OpenSSF Scorecard & Release Provenance (`gh` / `cosign`):** Optional `FETCH`-phase supply-chain governance checks and GitHub Artifact Attestation / Cosign signature verification for the requested release tag or latest release when no ref is supplied (missing provenance is recorded as a `LOW` supply-chain warning, never an automatic malware verdict).
 3. **OSV-Scanner:** Strict offline dependency advisory scanning (`scan source --offline`); database updates run as a separate fetch step.
 4. **Syft (`v1.58.0`) & Grype (`v0.124.0`):** Offline CycloneDX SBOM generation (downloadable via `/assessments/{id}/export/sbom`) and SBOM-backed vulnerability matching against a local offline Grype database (with cross-scanner CVE deduplication against OSV-Scanner).
 5. **Trivy (`v0.77.0`):** Adaptive offline IaC & container misconfiguration scanning (`trivy fs --scanners misconfig --offline-scan`) for Dockerfiles, Compose files, Terraform, Helm, and Kubernetes manifests (explicitly blocks CVE-2026-33634 impacted `v0.69.4`).
-6. **Gitleaks:** Redacted secret and credential leak detection across repository history.
+6. **Gitleaks:** Redacted secret and credential leak detection across the selected Git history.
 7. **`zizmor` & `actionlint`:** Adaptive GitHub Actions workflow security and syntax linting (runs when `.github/workflows` exists).
 8. **Opengrep SAST (`v2.3.0`):** 100% offline SAST using local bundled YAML rules (`src/oss_assess/rules/opengrep/`) covering supply-chain backdoors, obfuscated execution, and credential exfiltration.
 9. **Malcontent (`mal`) & Malcontent Behavioral Diff (`malcontent-diff`):** Optional offline file capability analysis plus release-over-release behavioral capability diff when an optional **Base Ref / Tag** is provided (macOS/Linux via Homebrew; automatically marked `SKIPPED` when not installed or on Windows).
 10. **GuardDog (`guarddog`):** Optional offline supply-chain malware heuristics for detected `npm`, `PyPI`, and `Go` repositories (`SKIPPED` when unsupported or binary absent).
-11. **Selective Scanning, Policy Gate, Drift Comparison & Enterprise Reports:** Choose which of the 13 scanners to run before starting an assessment (`NOT_SELECTED` recorded honestly), evaluate results against deterministic **Policy Gate** compliance profiles (`standard`, `strict`, `advisory`) without altering the risk score, compare any two completed assessments for **Historical Drift** (risk score, Policy Gate transitions, scanner coverage mismatches, introduced/resolved/persistent findings, and CycloneDX SBOM component/license drift), manage history (single/bulk/delete-all with active-job protection and automatic SBOM cleanup), review the 4-facet Executive Summary and **Multi-Domain Probabilistic Risk Model** ([docs/RISK_SCORING_METHODOLOGY.md](docs/RISK_SCORING_METHODOLOGY.md)), and export reports as **OASIS SARIF 2.1.0**, **Self-Contained Printable HTML**, **JSON**, **Markdown**, and **CycloneDX SBOM**.
+11. **Selective Scanning, Policy Gate, Drift Comparison & Enterprise Reports:** Choose which of the 13 scanners to run before starting an assessment (`NOT_SELECTED` recorded honestly), evaluate results against deterministic **Policy Gate** compliance profiles (`standard`, `strict`, `advisory`) without altering the risk score, compare any two completed assessments for **Historical Drift** (risk score, Policy Gate transitions, scanner coverage mismatches, introduced/resolved/persistent findings, and CycloneDX SBOM component/license drift), manage history (single/bulk/delete-all with active-job protection and automatic SBOM cleanup), review the 4-facet Executive Summary and **legacy multi-domain risk index** ([docs/RISK_SCORING_METHODOLOGY.md](docs/RISK_SCORING_METHODOLOGY.md)), and export reports as **OASIS SARIF 2.1.0**, **Self-Contained Printable HTML**, **JSON**, **Markdown**, and **CycloneDX SBOM**.
 
 **Scanner Dependency Distribution:**
 - `zizmor==1.34.0` is installed from PyPI via `requirements.lock.txt` into `.venv`.
@@ -46,7 +54,7 @@ A local, on-demand, cross-platform (macOS / Linux / Windows) web application for
 │   ├── security.py                  # Strict URL/ref validation, Host/Origin, CSRF, env sanitization
 │   ├── subprocess_runner.py         # Safe subprocess.run(shell=False) & data_dir/bin > .venv > PATH
 │   ├── collector.py                 # Safe git clone (no hooks/submodules), commit SHA & repo profiling
-│   ├── scoring.py                   # Multi-Domain Probabilistic Risk Model (CVSS v3.1 + Noisy-OR)
+│   ├── scoring.py                   # legacy multi-domain risk index (CVSS v3.1 + Noisy-OR)
 │   ├── policy.py                    # Deterministic Policy Gate evaluator (standard / strict / advisory)
 │   ├── compare.py                   # Deterministic Base vs. Target drift & CycloneDX SBOM diff engine
 │   ├── summary.py                   # Deterministic English Executive Summary & 4-facet Key Findings
