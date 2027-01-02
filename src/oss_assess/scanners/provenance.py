@@ -416,6 +416,13 @@ class ProvenanceAdapter(ScannerAdapter):
                     started_at=started_at,
                 )
 
+            if repo.artifact and artifact_path.stat().st_size != primary_asset["size"]:
+                return self.make_result(
+                    status=ScannerStatus.ERROR,
+                    reason="Release size mismatch",
+                    details={**details, "verification": "SIZE_MISMATCH"},
+                    started_at=started_at,
+                )
             details.update(
                 sha256=hashlib.sha256(artifact_path.read_bytes()).hexdigest(),
                 source_repository=repo.display_url,
@@ -485,7 +492,13 @@ class ProvenanceAdapter(ScannerAdapter):
                         if gh_cmd.returncode in {None, 0, 2, 4}
                         or any(
                             k in message
-                            for k in ("authentication", "network", "http 403", "unknown flag")
+                            for k in (
+                                "authentication",
+                                "network",
+                                "http 403",
+                                "unknown flag",
+                                "unknown command",
+                            )
                         )
                         else "VERIFICATION_FAILED"
                     )
@@ -579,6 +592,15 @@ class ProvenanceAdapter(ScannerAdapter):
                 started_at=started_at,
                 binary_version=version,
                 duration_ms=total_duration_ms,
+            )
+        if details["source_binding"] == "MISMATCH":
+            details["verification"] = "SOURCE_MISMATCH"
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                reason="Artifact source does not match",
+                details=details,
+                started_at=started_at,
+                binary_version=version,
             )
         if verified_by:
             return self.make_result(

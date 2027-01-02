@@ -249,3 +249,76 @@ def test_context_disabled_keeps_legacy_results(monkeypatch, tmp_path):
     monkeypatch.setenv("OSS_ASSESS_CONTEXTUAL", "0")
     monkeypatch.setenv("OSS_ASSESS_DATA_DIR", str(tmp_path))
     assert not AppSettings.from_env().contextual_enabled
+
+
+@pytest.mark.parametrize(
+    "name,payload",
+    [
+        ("actionlint", [None]),
+        ("zizmor", [{"ident": "example"}, {}]),
+        ("scorecard", {"score": 10}),
+        ("trivy", {"Results": [None]}),
+        ("malcontent", {"Files": {"a": {"Behaviors": "bad"}}}),
+        ("malcontent-diff", {"Diff": {"Added": 42}}),
+        ("guarddog", {"results": {"sample": [1]}}),
+    ],
+)
+def test_malformed_siblings_cannot_claim_complete_coverage(name, payload):
+    from oss_assess.scanners.integrity import incomplete
+
+    assert incomplete(name, payload)
+
+
+def test_nullable_calibration_diagnostics():
+    from oss_assess.benchmark import probability_diagnostics
+
+    assert probability_diagnostics([]) is None
+    report = probability_diagnostics([(0.5, True), (0.5, False), (1, True)])
+    assert report["brier"] == pytest.approx(1 / 6)
+    assert report["reliability"][0]["observed"]["rate"] == 0.5
+    with pytest.raises(ValueError):
+        probability_diagnostics([(69, True)])
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("unknown command attestation", "TOOL_ERROR"),
+        ("no attestations", "UNVERIFIED"),
+        ("source digest mismatch", "SOURCE_MISMATCH"),
+        ("invalid attestation", "VERIFICATION_FAILED"),
+    ],
+)
+def test_provenance_diagnostics(message, expected, test_settings, monkeypatch):
+    from types import SimpleNamespace
+
+    from oss_assess.models import RepoProfile
+    from oss_assess.scanners.provenance import ProvenanceAdapter
+    from oss_assess.subprocess_runner import CommandResult
+
+    repo = validate_github_url("https://github.com/org/pkg").model_copy(
+        update={"ref": "v1", "artifact": "app.zip"}
+    )
+    release = {
+        "tag_name": "v1",
+        "assets": [
+            dict(name="app.zip", size=4, browser_download_url="https://example.invalid/app.zip")
+        ],
+    }
+    monkeypatch.setattr(
+        "oss_assess.scanners.provenance.resolve_binary", lambda s: "gh" if s == "gh" else None
+    )
+    scanner = ProvenanceAdapter(
+        release_fetcher=lambda *_: (release, None),
+        asset_downloader=lambda url, dest, **kwargs: dest.write_bytes(b"test"),
+    )
+    runner = SimpleNamespace(
+        get_version=lambda *a, **kw: "test",
+        run=lambda *a, **kw: CommandResult(
+            args=(), stdout="", stderr=message, returncode=1, duration_ms=1
+        ),
+    )
+    profile = RepoProfile(observations={"history": {"head": "a" * 40}})
+    result = scanner.run(test_settings.clones_dir, repo, profile, runner, test_settings)
+    assert result.details["verification"] == expected
+    assert result.status != "PASS" and result.details["source_binding"] != "MATCH"

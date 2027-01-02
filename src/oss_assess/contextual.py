@@ -181,7 +181,9 @@ def local_catalog(folder, root):
 def safe_file(root, path):
     p = PurePosixPath(path)
     if (
-        p.is_absolute()
+        len(path) > 4096
+        or len(p.parts) > 128
+        or p.is_absolute()
         or ".." in p.parts
         or not p.parts
         or ":" in path

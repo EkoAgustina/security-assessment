@@ -27,6 +27,7 @@ from oss_assess.scanners.base import (
     sanitize_error_tail,
     sanitize_reference_url,
 )
+from oss_assess.scanners.integrity import incomplete
 from oss_assess.security import ensure_within_base, redact_secrets, sanitize_env
 from oss_assess.subprocess_runner import SafeSubprocessRunner, resolve_binary
 
@@ -278,7 +279,11 @@ class MalcontentAdapter(ScannerAdapter):
             if failure is not None:
                 return failure
 
-            if cmd_result.returncode != 0:
+            if (
+                cmd_result.returncode != 0
+                and not report_file.is_file()
+                and not cmd_result.stdout.strip()
+            ):
                 detail = sanitize_error_tail(
                     cmd_result.stderr,
                     cmd_result.stdout,
@@ -338,6 +343,18 @@ class MalcontentAdapter(ScannerAdapter):
                     started_at=started_at,
                 )
 
+        if cmd_result.returncode != 0 or incomplete(self.name, json.loads(raw_json)):
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                reason="Incomplete or inconsistent scanner report",
+                findings=findings,
+                details={"partial": True},
+                binary_path=binary_path,
+                binary_version=version,
+                duration_ms=cmd_result.duration_ms,
+                truncated_output=cmd_result.truncated,
+                started_at=started_at,
+            )
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,

@@ -247,6 +247,7 @@ def inspect_repository(repo_dir: Path, *, max_files_scanned: int = 50000) -> Rep
             "oversized": oversized,
             "package_roots": {k: sorted(v) for k, v in roots.items()},
             "entry_files": entries[:128],
+            "entry_inventory_truncated": len(set(entries + workflow_files)) > 128,
         },
         has_git_dir=(resolved_root / ".git").is_dir(),
         has_github_workflows=bool(workflow_files),

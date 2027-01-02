@@ -23,6 +23,7 @@ from oss_assess.scanners.base import (
     relativize_repo_path,
     sanitize_error_tail,
 )
+from oss_assess.scanners.integrity import incomplete
 from oss_assess.security import ensure_within_base, redact_secrets, sanitize_env
 from oss_assess.subprocess_runner import SafeSubprocessRunner, resolve_binary
 
@@ -262,7 +263,7 @@ class GuardDogAdapter(ScannerAdapter):
                 failure.details["partial"] = True
                 return failure
 
-            if cmd_result.returncode not in (0, 1):
+            if cmd_result.returncode not in (0, 1) and not cmd_result.stdout.strip():
                 detail = sanitize_error_tail(
                     cmd_result.stderr,
                     cmd_result.stdout,
@@ -328,6 +329,18 @@ class GuardDogAdapter(ScannerAdapter):
                     f.file_path = prefix + "/" + f.file_path
                     f.finding_id += f"@{prefix}"
             all_findings.extend(eco_findings)
+            if cmd_result.returncode not in (0, 1) or incomplete(
+                self.name, json.loads(cmd_result.stdout)
+            ):
+                return self.make_result(
+                    status=ScannerStatus.ERROR,
+                    reason="Incomplete package scan",
+                    findings=all_findings,
+                    details={"partial": True},
+                    started_at=started_at,
+                    binary_version=version,
+                    duration_ms=total_duration_ms,
+                )
 
         status = ScannerStatus.FINDINGS if all_findings else ScannerStatus.PASS
         eco_list = ", ".join(ecosystems)

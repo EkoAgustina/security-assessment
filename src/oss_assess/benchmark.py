@@ -74,6 +74,33 @@ def rate(n, d):
     }
 
 
+def probability_diagnostics(pairs):
+    """Optional externally supplied probabilities and observed binary outcomes only."""
+    if not pairs:
+        return None
+    buckets = defaultdict(list)
+    for prediction, observed in pairs:
+        if (
+            type(prediction) not in (int, float)
+            or not 0 <= prediction <= 1
+            or not isinstance(observed, bool)
+        ):
+            raise ValueError("Expected a finite probability and a boolean outcome")
+        buckets[min(9, int(10 * prediction))].append((prediction, observed))
+    return {
+        "n": len(pairs),
+        "brier": sum((p - y) ** 2 for p, y in pairs) / len(pairs),
+        "reliability": [
+            {
+                "bin": b,
+                "mean_prediction": sum(p for p, _ in values) / len(values),
+                "observed": rate(sum(y for _, y in values), len(values)),
+            }
+            for b, values in sorted(buckets.items())
+        ],
+    }
+
+
 def benchmark(manifest, *, weights=DEFAULT_WEIGHTS):
     families = {}
     outcomes = []
@@ -81,6 +108,7 @@ def benchmark(manifest, *, weights=DEFAULT_WEIGHTS):
     rules = defaultdict(Counter)
     ids = set()
     excluded = 0
+    predictions = defaultdict(list)
     for case in manifest["cases"]:
         split = case["split"]
         if split not in {"development", "holdout", "calibration"}:
@@ -98,6 +126,16 @@ def benchmark(manifest, *, weights=DEFAULT_WEIGHTS):
         if case.get("review") != "labelled":
             excluded += 1
             continue
+        if "outcome_probability" in case:
+            if (
+                not manifest.get("outcome_definition")
+                or not manifest.get("horizon")
+                or not manifest.get("prediction_source")
+            ):
+                raise ValueError(
+                    "Probability diagnostics require a defined outcome, horizon and source"
+                )
+            predictions[split].append((case["outcome_probability"], case["observed_outcome"]))
         label = case["expected_decision"]
         expected = case["expected_alert"]
         if not isinstance(expected, bool) or not isinstance(case["unsafe"], bool):
@@ -181,6 +219,13 @@ def benchmark(manifest, *, weights=DEFAULT_WEIGHTS):
         "weights": asdict(weights),
         "unlabelled_cases": excluded,
         "source": manifest.get("source", "synthetic"),
+        "probability_diagnostics": {
+            k: probability_diagnostics(pairs) for k, pairs in sorted(predictions.items())
+        }
+        or None,
+        "outcome_definition": manifest.get("outcome_definition"),
+        "horizon": manifest.get("horizon"),
+        "prediction_source": manifest.get("prediction_source"),
         "rule_policy": "Development evidence only. Default weights remain active.",
         "model": MODEL,
         "metrics": metrics,

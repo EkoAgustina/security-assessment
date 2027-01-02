@@ -347,6 +347,7 @@ class OpengrepAdapter(ScannerAdapter):
                     cmd_result.returncode != 0
                     or data.get("errors")
                     or skipped
+                    or ("skipped" in paths and not isinstance(skipped, list))
                     or (
                         "paths" in data
                         and (
@@ -357,7 +358,10 @@ class OpengrepAdapter(ScannerAdapter):
                     )
                     or not isinstance(data.get("errors", []), list)
                     or any(
-                        not isinstance(row, dict) or not row.get("check_id")
+                        not isinstance(row, dict)
+                        or not row.get("check_id")
+                        or not row.get("path")
+                        or not isinstance(row.get("extra"), dict)
                         for row in data["results"]
                     )
                 )

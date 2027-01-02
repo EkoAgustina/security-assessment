@@ -168,6 +168,8 @@ def scope(profile, repo, runs):
         gaps.add("inventory_incomplete")
     if not all(obs.get("rule_matrix", {}).values()):
         gaps.add("unparsed_rules")
+    if obs.get("entry_inventory_truncated"):
+        gaps.add("entry_inventory_incomplete")
     if not profile.commit_sha:
         gaps.add("revision_unknown")
     required = {"gitleaks", "opengrep", "malcontent"}
