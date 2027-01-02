@@ -26,6 +26,7 @@ def public(item, report):
     # Do not publish the inventory, trust paths or owner.
     return dict(
         **data,
+        validation_available=True,
         state=item["state"],
         version=item["version"],
         events=item["events"],

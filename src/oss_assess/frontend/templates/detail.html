@@ -553,7 +553,7 @@
             {% for f in assessment.findings %}
             {% set meta = f.metadata or {} %}
             <tr
-              class="finding-row"
+              id="finding-{{ loop.index0 }}" class="finding-row"
               data-severity="{{ f.severity }}"
               data-scanner="{{ f.scanner }}"
               data-package="{{ meta.get('package_name') or '' }}"

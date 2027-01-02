@@ -6,7 +6,9 @@ import sqlite3
 from fastapi import BackgroundTasks, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from .findings import counts, targets
 from .service import preview, public, review
+from .verify import export, mark, run_validation
 from .workspace import Unsafe, Vault, digest, require
 
 
@@ -27,9 +29,17 @@ def register(app, settings, store, csrf):
             raise HTTPException(403, "Missing session")
         report = store.get_assessment(assessment)
         require(report and report["status"] == "DONE", "NOT_FOUND")
+        obs = report["repo_profile"].get("observations", {})
+        if not write and not obs.get("snapshot"):
+            return None, None, report
         vault = Vault(settings)
         vault.sweep()
-        item = vault.load(assessment, digest(cookie.encode()))
+        try:
+            item = vault.load(assessment, digest(cookie.encode()))
+        except Unsafe:
+            if not write and obs.get("snapshot") == "UNAVAILABLE":
+                return None, None, report
+            raise
         return vault, item, report
 
     @app.middleware("http")
@@ -49,6 +59,18 @@ def register(app, settings, store, csrf):
     def read(request: Request, assessment: str):
         try:
             _, item, report = context(request, assessment)
+            if not item:
+                rows = targets(report, "SNAPSHOT_UNAVAILABLE")
+                return dict(
+                    state="UNAVAILABLE",
+                    rows=rows,
+                    patches=[],
+                    counts=counts(rows),
+                    events=[],
+                    version=0,
+                    repo=report["display_url"],
+                    baseline_score=report["risk_score"],
+                )
             return public(item, report)
         except (ValueError, OSError, sqlite3.Error) as exc:
             return failure(exc)
@@ -56,7 +78,9 @@ def register(app, settings, store, csrf):
     @app.get("/remediation/{assessment}/diff/{pid}")
     def diff(request: Request, assessment: str, pid: str):
         try:
-            return preview(*context(request, assessment), pid)
+            args = context(request, assessment)
+            require(args[1], "NOT_FOUND")
+            return preview(*args, pid)
         except (ValueError, OSError, sqlite3.Error) as exc:
             return failure(exc)
 
@@ -67,6 +91,28 @@ def register(app, settings, store, csrf):
         try:
             vault, item, report = context(request, assessment, True)
             require(item["version"] == version, "STALE")
+            data = item["payload"]
+            if action == "validate":
+                require(
+                    item["state"] in {"REVIEW", "VALIDATED", "FAILED", "CANCELLED"}
+                    and any(p["review"] == "APPROVED" for p in data["patches"]),
+                    "NO_APPROVED_PATCH",
+                )
+                mark(item, "PROPOSED")
+                data.pop("validation", None)
+                data["publication"] = "NOT_EXPORTED"
+                vault.save(item, "RUNNING", "validating selection")
+                tasks.add_task(run_validation, vault, item, report)
+                return public(item, report)
+            if action == "cancel":
+                require(item["state"] == "RUNNING", "STALE")
+                mark(item, "SKIPPED", "CANCELLED")
+                vault.save(item, "CANCELLED", "cancelled")
+                return public(item, report)
+            if action in {"export", "copy"}:
+                require(request.headers.get("x-confirm") == "accept-residual-risk", "CONFIRM_FIRST")
+                export(vault, item, report, action)
+                return public(vault.load(assessment, item["owner"]), report)
             if action == "delete":
                 vault.discard(item)
                 return {"state": "DELETED"}

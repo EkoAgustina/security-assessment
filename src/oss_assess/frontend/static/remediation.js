@@ -27,7 +27,11 @@
   async function json(path, options) {
     const response = await fetch(url + path, options);
     if (response.status === 404) throw Error("No private snapshot in this session. Start a new scan with snapshot retention enabled.");
-    if (!response.ok) throw Error("Action blocked. Refresh this review and check snapshot, permissions and offline prerequisites.");
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      const code = detail.error || response.status;
+      throw Error("Action blocked (" + code + "). Refresh this review and check the snapshot, permissions and offline prerequisites.");
+    }
     return response.json();
   }
   async function update(action, patch, receipt) {
@@ -119,6 +123,7 @@
     if (data.state === "READY") {
       button(body,"Plan local fixes",() => update("plan"));
     } else {
+      if (data.state==="UNAVAILABLE") node(body,"p","No usable snapshot. Start a new scan with private retention enabled.");
       node(body,"p",[c.total + " targeted", (c.PROPOSED || 0) + " proposed", (c.VERIFIED || 0) + " verified", (c.SKIPPED || 0) + " SKIPPED", (c.FAILED || 0) + " failed"].join(" · "));
       const nav = node(body,"div",undefined,"rem-buttons");
       const panel = node(body,"div");
@@ -134,8 +139,17 @@
         for (const severity of ["CRITICAL","HIGH"]) node(panel,"p",severity + " (original) " + data.rows.filter(r => r.original===severity).length);
       } else if (tab === "Files Changed") {
         if (!data.patches.length) node(panel,"p","No safe changes proposed. See Remaining.");
+        const filterFile=node(panel,"input");
+        filterFile.placeholder="Filter files, severity or scanner";
+        filterFile.setAttribute("aria-label",filterFile.placeholder);
+        const shown=[];
+        filterFile.oninput=()=>{ for (const [el,term] of shown) el.hidden=!term.includes(filterFile.value.toLowerCase()); };
         for (const p of data.patches) {
           const details = node(panel,"div",undefined,"rem-file");
+          const rows=data.rows.filter(r=>r.patch===p.id);
+          const severity=[...new Set(rows.map(r=>r.original))].join(", ");
+          shown.push([details,(p.path+" "+severity+" "+rows.map(r=>r.scanner).join(" ")).toLowerCase()]);
+          node(details,"strong",severity+" · ");
           button(details,"Review diff · " + p.path,() => openDiff(p));
           node(details,"p","+" + p.additions + " −" + p.deletions + " · " + p.fixer + " · " + p.review + " · " + p.occurrences.length + " findings");
         }
@@ -163,6 +177,8 @@
               node(block,"strong","#"+(r.occurrence+1)+" · "+r.original+" → "+r.effective+" · "+r.status+" · "+r.scanner+" / "+r.rule);
               node(block,"p",r.path+(r.line ? ":"+r.line : "")+" · "+r.context);
               if (r.skip_reason_code) node(block,"p",r.skip_reason_code+" · "+r.next_action);
+              const source = node(block,"a","Original finding");
+              source.href = "#finding-" + r.occurrence;
               if (r.error) node(block,"p",r.error);
               if (r.patch) button(block,"Review diff",()=>openDiff(data.patches.find(p=>p.id===r.patch)));
             }
@@ -183,13 +199,13 @@
     else {
       if (approved && data.validation_available) button(actions,"Validate selection",()=>update("validate"));
       if (data.state==="VALIDATED") {
-        if (c.total !== c.VERIFIED) node(body,"strong","Partial remediation. Remaining findings still require review.");
+        if (c.total !== c.VERIFIED) node(body,"strong","Partial remediation. Remaining by original severity · " + ["CRITICAL","HIGH"].map(s=>s+" "+data.rows.filter(r=>r.original===s && r.status!=="VERIFIED").length).join(" · "));
         button(actions,"Export reviewed patch",()=>update("export"));
         button(actions,"Create patched local copy",()=>update("copy"));
       }
       if (data.publication && data.publication!=="NOT_EXPORTED") node(body,"p",data.publication+" · "+data.destination);
       if (!["READY","UNAVAILABLE"].includes(data.state)) button(actions,"Replan",()=>{ if(confirm("Discard current review decisions?")) update("plan"); });
-      button(actions,"Delete workspace",()=>{ if(confirm("Delete this private snapshot and local outputs?")) update("delete"); });
+      if (data.version) button(actions,"Delete workspace",()=>{ if(confirm("Delete this private snapshot and local outputs?")) update("delete"); });
     }
     button(actions,"Refresh review",()=>update());
   }

@@ -167,6 +167,19 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     """Create a FastAPI instance with isolated settings for runtime and testing."""
     active_settings = settings or AppSettings.from_env()
     active_settings.ensure_dirs()
+    if active_settings.remediation:
+        import logging
+        from dataclasses import replace
+
+        from oss_assess.remediation.workspace import Unsafe, Vault
+
+        try:
+            Vault(active_settings)
+        except (Unsafe, OSError):
+            logging.getLogger(__name__).warning(
+                "Remediation disabled. Use a private POSIX data directory outside Git."
+            )
+            active_settings = replace(active_settings, remediation=False)
     store = AssessmentStore(active_settings.db_path, sboms_dir=active_settings.sboms_dir)
     worker = AssessmentWorker(active_settings, store)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -178,6 +191,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if active_settings.start_worker:
+            if active_settings.remediation:
+                from oss_assess.remediation.workspace import Vault
+
+                Vault(active_settings).recover()
             worker.start()
         try:
             yield

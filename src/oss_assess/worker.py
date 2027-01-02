@@ -161,6 +161,19 @@ def execute_assessment_pipeline(
                 status=JobStatus.RUNNING,
                 stage=f"Offline scan phase: running {adapter.name}",
             )
+            if snapshot:
+                from oss_assess.remediation.workspace import permitted_input
+
+                if not permitted_input(snapshot, adapter.name):
+                    results.append(
+                        ScannerRunResult(
+                            scanner_name=adapter.name,
+                            phase=adapter.phase,
+                            status=ScannerStatus.SKIPPED,
+                            reason="Target-provided scanner configuration blocked.",
+                        )
+                    )
+                    continue
             if adapter.name == "malcontent-diff" and hasattr(adapter, "base_repo_dir"):
                 adapter.base_repo_dir = base_cloned_path
             try:
@@ -237,6 +250,11 @@ def execute_assessment_pipeline(
             finished_at=utc_now_iso(),
         )
     finally:
+        if snapshot and snapshot["state"] == "CAPTURING":
+            import contextlib
+
+            with contextlib.suppress(Exception):
+                vault.save(snapshot, "UNAVAILABLE", "assessment interrupted")
         cleanup_clone_dir(clone_dir, settings.clones_dir)
         cleanup_clone_dir(base_clone_dir, settings.clones_dir)
 
@@ -329,7 +347,21 @@ class AssessmentWorker:
 
     def _loop(self) -> None:
         while True:
-            item = self._queue.get()
+            if self.settings.remediation:
+                try:
+                    item = self._queue.get(timeout=300)
+                except queue.Empty:
+                    from oss_assess.remediation.workspace import Vault
+
+                    try:
+                        Vault(self.settings).sweep()
+                    except Exception:
+                        import logging
+
+                        logging.getLogger(__name__).warning("Private snapshot cleanup deferred")
+                    continue
+            else:
+                item = self._queue.get()
             try:
                 if item is None:
                     return

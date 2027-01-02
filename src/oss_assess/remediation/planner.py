@@ -204,6 +204,7 @@ def source(data):
 def plan(report, files, policy):
     rows = targets(report)
     groups = defaultdict(dict)
+    cache = {}
     members = defaultdict(list)
     blocked = {}
     patches = []
@@ -212,7 +213,7 @@ def plan(report, files, policy):
         if row["skip_reason_code"] != "NO_SAFE_FIXER":
             continue
         f = report["findings"][row["occurrence"]]
-        meta = f["metadata"]
+        meta = f.get("metadata") or {}
         rule = REGISTRY.get((f["scanner"], meta.get("ident") or meta.get("ecosystem")))
         if not rule:
             continue
@@ -221,7 +222,16 @@ def plan(report, files, policy):
             require(row["path"] == path and path in files, "UNSAFE_PATH")
             require(not row["suppressed"] and not f.get("risk_accepted"), AMBIGUOUS)
             require(len(groups) < 64 or path in groups, "LIMIT_EXCEEDED")
-            require(len(members[path]) < 128, "LIMIT_EXCEEDED")
+            key = (
+                path,
+                f["scanner"],
+                f.get("line_number"),
+                digest(json.dumps(meta, sort_keys=True).encode()),
+            )
+            if key in cache:
+                members[path].append((row, *cache[key]))
+                continue
+            require(len(cache) < 256, "LIMIT_EXCEEDED")
             lines, _ = source(files[path])
             fixer, kind, impact = rule
             i, (a, b), new = fixer(f, lines, files, policy)
@@ -230,6 +240,7 @@ def plan(report, files, policy):
             if i in edits and edits[i] != change:
                 blocked[path] = "PATCH_CONFLICT"
             edits[i] = change
+            cache[key] = (kind, impact)
             members[path].append((row, kind, impact))
         except Unsafe as exc:
             skipped(row, str(exc), "ASSISTED")

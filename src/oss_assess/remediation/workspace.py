@@ -112,6 +112,27 @@ def publish(folder, files, limit):
         out.rename(folder)
 
 
+def permitted_input(snapshot, name):
+    """Do not let a checkout configure tools in retained-snapshot mode."""
+    if not snapshot:
+        return False
+    markers = {
+        "osv-scanner": ("osv-scanner.toml",),
+        "gitleaks": (".gitleaks",),
+        "trivy": ("trivy.yaml", "trivy.yml", ".trivy", "trivy-secret"),
+        "syft": (".syft",),
+        "grype": (".grype", ".syft"),
+        "actionlint": ("actionlint.", ".actionlint"),
+        "opengrep": (".semgrep", ".opengrep"),
+    }
+    prefixes = markers.get(name, ())
+    return not any(
+        part.lower().startswith(prefixes)
+        for filename in snapshot["manifest"]["files"]
+        for part in filename.split("/")
+    )
+
+
 def private(path):
     path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
@@ -171,11 +192,42 @@ class Vault:
         require(not folder.is_symlink() and folder.resolve() == folder)
         return folder
 
+    def recover(self):
+        """Single-process application startup, before starting the assessment queue."""
+        with self.transaction() as db:
+            for row in db.execute(
+                "SELECT * FROM jobs WHERE state IN ('CAPTURING','RUNNING','PUBLISHING')"
+            ).fetchall():
+                folder = self.folder(row["id"])
+                if folder.exists():
+                    for child in folder.iterdir():
+                        if child.name.startswith(("working-", ".stage-")):
+                            remove(child)
+                        if row["state"] == "PUBLISHING" and child.name in {
+                            f"copy-{row['version'] - 1}",
+                            f"export-{row['version'] - 1}",
+                        }:
+                            remove(child)
+                next_version = row["version"] + 1
+                # Drop stale approval and verification state after an unclean shutdown.
+                state = "UNAVAILABLE" if row["state"] == "CAPTURING" else "READY"
+                db.execute(
+                    "UPDATE jobs SET state=?,version=?,payload='{}' WHERE id=?",
+                    (state, next_version, row["id"]),
+                )
+                db.execute("DELETE FROM links WHERE job=?", (row["id"],))
+                db.execute(
+                    "INSERT INTO events VALUES(?,?,?,?)",
+                    (row["id"], int(time.time()), next_version, "interrupted, review again"),
+                )
+        self.sweep()
+
     def sweep(self, now=None):
         cutoff = (now or time.time()) - self.settings.retention_hours * 3600
         with self.transaction() as db:
             for row in db.execute(
-                "SELECT id FROM jobs WHERE created<? AND state NOT IN ('RUNNING','CAPTURING')",
+                "SELECT id FROM jobs WHERE created<? "
+                "AND state NOT IN ('RUNNING','CAPTURING','PUBLISHING')",
                 (cutoff,),
             ).fetchall():
                 remove(self.folder(row[0]))
@@ -248,13 +300,20 @@ class Vault:
                 "SELECT state FROM jobs WHERE id=? AND owner=? AND version=?",
                 (item["id"], item["owner"], item["version"]),
             ).fetchone()
-            require(row and row[0] not in ("CAPTURING", "RUNNING"), "STALE")
+            require(row and row[0] not in ("CAPTURING", "RUNNING", "PUBLISHING"), "STALE")
             remove(self.folder(item["id"]))
             db.execute("DELETE FROM jobs WHERE id=?", (item["id"],))
 
     def capture(self, key, repo, head, root):
         require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", head or ""), "SNAPSHOT_UNAVAILABLE")
         files = read_tree(root, self.limit, checkout=True)
+        require(
+            ".gitmodules" not in files
+            and not any(
+                v.startswith(b"version https://git-lfs.github.com/spec/") for v in files.values()
+            ),
+            "SNAPSHOT_UNAVAILABLE",
+        )
         manifest = dict(
             schema=1,
             head=head,
