@@ -8,3 +8,7 @@ Linux, Python 3.12, baseline 202 pytest passes. One existing Starlette warning.
   occurrence projection. 214 tests passed. Ruff clean, original benchmark
   unchanged. Workspace operations require POSIX no-follow and safe rmtree.
   No application or export endpoint enabled at this checkpoint.
+- P4. After P3 ea7254c, two parser-backed rules with local digest-pinned
+  operator metadata. File-level atomic groups, no target execution. 220
+  tests passed including negative and repeat planning cases, Ruff clean.
+  No candidate is considered verified by planning alone.
