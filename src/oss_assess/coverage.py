@@ -166,11 +166,11 @@ def scope(profile, repo, runs):
         gaps.add("usage_unknown")
     if obs.get("inventory_truncated", True):
         gaps.add("inventory_incomplete")
-    if not all(obs.get("rule_matrix", {}).values()):
+    if not obs.get("rule_matrix") or not all(obs.get("rule_matrix", {}).values()):
         gaps.add("unparsed_rules")
     if obs.get("entry_inventory_truncated"):
         gaps.add("entry_inventory_incomplete")
-    if not profile.commit_sha:
+    if not profile.commit_sha or not obs.get("history", {}).get("head"):
         gaps.add("revision_unknown")
     required = {"gitleaks", "opengrep", "malcontent"}
     na = set()
@@ -190,6 +190,8 @@ def scope(profile, repo, runs):
         e.lower() in {"npm", "pypi", "go"} for e in profile.detected_ecosystems
     ):
         required.add("guarddog")
+    if not profile.detected_ecosystems and not obs.get("inventory_truncated", True):
+        na.add("guarddog")
     if repo.base_ref:
         required.add("malcontent-diff")
         if not obs.get("base_history", {}).get("head"):

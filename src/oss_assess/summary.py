@@ -722,6 +722,17 @@ def build_executive_summary(assessment: dict[str, Any]) -> dict[str, Any]:
         )
 
     if ctx := assessment.get("contextual"):
+        if ctx["decision"] != "ELIGIBLE_FOR_NEXT_STEP":
+            headline = {
+                "BLOCK": "Resolve confirmed blockers before integration.",
+                "INSUFFICIENT_EVIDENCE": "Required evidence is incomplete.",
+                "REVIEW_REQUIRED": "Manual assessment required before integration.",
+            }.get(ctx["decision"], "Review the adoption decision.")
+            overview = (
+                f"The experimental assessment of {repo_label} found {len(ctx['blockers'])}"
+                f" blocking groups, {len(ctx['pending'])} unresolved review groups and"
+                f" {len(ctx['coverage']['gaps'])} evidence gaps. Check the active policy."
+            )
         recommended_actions = ctx.get("actions", []) + recommended_actions
         limitations.append(
             "Experimental adoption review: "

@@ -307,6 +307,13 @@ def test_sc021_sc022_sc024_sc027_review_and_exports(client, test_settings):
     )
     url = "/assessments/" + aid
     assert client.get(url).status_code == 200
+    for profile in ("strict", "advisory", "standard"):
+        api = client.get("/api" + url + "?policy=" + profile).json()
+        exported = client.get(url + "/export/json?policy=" + profile).json()
+        assert api["policy_evaluation"] == exported["policy_evaluation"]
+        assert exported["policy_evaluation"]["profile"] == profile
+        assert api["contextual"] == exported["contextual"] == ctx
+    assert "Required evidence is incomplete" in exported["executive_summary"]["headline"]
     token = client.cookies.get("oss_csrf")
     form = {
         "fingerprint": fp,

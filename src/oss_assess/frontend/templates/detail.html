@@ -28,7 +28,7 @@
         {% endif %}
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/sarif">Export SARIF</a>
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/html?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export HTML</a>
-        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json">Export JSON</a>
+        <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/json?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export JSON</a>
         <a class="btn btn-secondary" href="/assessments/{{ assessment.id }}/export/markdown?policy={{ policy_evaluation.profile if policy_evaluation else 'standard' }}">Export Markdown</a>
         <form
           method="post"

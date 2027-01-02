@@ -9,23 +9,30 @@
   review groups {{ ctx.pending|length }} · alerts {{ ctx.occurrences }} /
   {{ ctx.unique }} unique / groups {{ ctx.clusters }}.</p>
   {% if ctx.blockers %}<p>Blockers · {% for id in ctx.blockers %}{{ id[:12] }} {% endfor %}</p>{% endif %}
-  {% if ctx.pending %}<p>Inspect the groups marked for review before integrating.</p>{% endif %}
   {% if ctx.coverage.gaps %}<p><strong>Resolve before adoption</strong> · {{ ctx.coverage.gaps|join(', ') }}</p>{% endif %}
+  {% for action in ctx.actions %}<p>{{ action }}</p>{% endfor %}
   <p>Shadow policy · {% for key,value in ctx.shadow_policy.items() %} {{ key }} {{ value }} {% endfor %}</p>
   <details><summary>Evidence and coverage details</summary>
-    <p>Model {{ ctx.model_version }} · policy {{ ctx.policy_version }}</p>
+    <p>Model {{ ctx.model_version }} · policy {{ ctx.policy_version }} · {{ ctx.coverage.mode }}</p>
+    <p>Required scanners · {{ ctx.coverage.required|join(', ') }}</p>
+    <p>Languages without bundled rules · {{ ctx.coverage.unsupported|join(', ') or 'None identified' }}</p>
     <p>History on the selected branch · {{ obs.history.requested }} · {{ obs.history.available_commits or 'unknown' }} commits available · shallow {{ obs.history.shallow }}</p>
     <p>Source files by language · {{ obs.languages }}</p>
     <p>Bundled rules per language · {{ obs.rules }} · files over size threshold {{ obs.oversized }}</p>
     {% for run in assessment.scanner_runs if run.scanner_name == 'provenance' %}
     <p>Release check · {{ run.details.verification or 'UNKNOWN' }} · {{ run.details.artifact_name or 'no asset' }} · source link {{ run.details.source_binding or 'unknown' }}</p>
     {% endfor %}
-    <p>Offline database timestamps are local estimates · {{ obs.databases }}</p>
+    <p>Database evidence by source · {{ obs.databases }}</p>
     <p>Rule inventory · {{ obs.rule_matrix }}</p>
     <p>Target counts (None means unknown) · {{ obs.target_counts }}</p>
-    <p>Scanner scope · {{ ctx.coverage.states }}</p>
+    <p>Scanner scope · {{ ctx.coverage.scope_status or ctx.coverage.states }}</p>
+    <p>Execution status · {{ ctx.coverage.execution_status }}</p>
     <p>Legacy index · {{ obs.legacy_trace }}</p>
     <p>Experimental domain indices · {{ ctx.index.domains }} · before limit {{ ctx.index.before_cap }} · limit {{ ctx.index.cap }}</p>
+    <p>Leading groups by domain</p>
+    {% for domain, groups in ctx.index.leaders.items() %}
+    <p>{{ domain }} · {% for id, points in groups %}{{ id[:12] }} ({{ points }} pts) {% endfor %}</p>
+    {% endfor %}
   </details>
   {% if assessment.review_events %}
   <details><summary>Local review history (self-declared aliases)</summary>

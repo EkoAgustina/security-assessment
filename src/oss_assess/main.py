@@ -622,12 +622,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         return JSONResponse(content=payload)
 
     @app.get("/assessments/{assessment_id}/export/json")
-    def export_json(assessment_id: str) -> Response:
+    def export_json(assessment_id: str, policy: str | None = None) -> Response:
         safe_id = _validate_assessment_id(assessment_id)
         assessment = store.get_assessment(safe_id)
         if assessment is None:
             raise HTTPException(status_code=404, detail="Assessment not found.")
-        body = render_json_report(assessment)
+        body = render_json_report(assessment, policy_profile=_resolve_policy_param(policy))
         filename = f"assessment-{safe_id[:8]}.json"
         return Response(
             content=body,

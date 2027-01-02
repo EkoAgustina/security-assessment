@@ -55,7 +55,7 @@ def _md_escape(value: Any) -> str:
     return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
-def render_json_report(assessment: dict[str, Any]) -> str:
+def render_json_report(assessment: dict[str, Any], *, policy_profile: str | None = None) -> str:
     """Serialize full assessment results to JSON including the Executive Summary."""
     assessment = public_record(assessment)
     payload = dict(assessment)
@@ -64,7 +64,9 @@ def render_json_report(assessment: dict[str, Any]) -> str:
         for r in assessment.get("scanner_runs", [])
     ]
     payload["executive_summary"] = build_executive_summary(assessment)
-    payload["policy_evaluation"] = evaluate_policy(assessment, profile_name="standard").model_dump()
+    payload["policy_evaluation"] = evaluate_policy(
+        assessment, profile_name=policy_profile
+    ).model_dump()
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
