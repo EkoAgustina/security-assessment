@@ -25,3 +25,6 @@ osv-db/
 .vscode/
 
 AGENTS.md
+# Never stage local remediation output
+/.oss-remediation/
+/remediation-workspaces/

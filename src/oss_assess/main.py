@@ -171,6 +171,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     worker = AssessmentWorker(active_settings, store)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.autoescape = True
+    templates.env.globals["remediation_enabled"] = active_settings.remediation
     registered_scanner_names = [adapter.name for adapter in build_stage1_scanners()]
     registered_scanner_set = set(registered_scanner_names)
 
@@ -291,6 +292,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     def start_assessment(
         request: Request,
         repo_url: Annotated[str, Form()] = "",
+        retain_snapshot: Annotated[str, Form()] = "",
         ref: Annotated[str, Form()] = "",
         base_ref: Annotated[str, Form()] = "",
         usage: Annotated[str, Form()] = "unspecified",
@@ -362,6 +364,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=400, detail="Invalid profile, history or asset name."
             ) from exc
+        if active_settings.remediation and retain_snapshot == "yes":
+            from oss_assess.remediation.workspace import digest
+
+            if not request.headers.get("origin"):
+                raise HTTPException(403, "Missing origin")
+            parsed_repo.snapshot_owner = digest(csrf_token.encode())
         assessment_id = store.create_assessment(parsed_repo, selected_scanners=selected_ordered)
         worker.enqueue(assessment_id, parsed_repo, selected_scanners=selected_ordered)
         return RedirectResponse(url=f"/assessments/{assessment_id}", status_code=303)

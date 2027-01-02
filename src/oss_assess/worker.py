@@ -72,6 +72,8 @@ def execute_assessment_pipeline(
         started_at=utc_now_iso(),
     )
 
+    retain = settings.remediation and bool(repo.snapshot_owner)
+    snapshot = None
     base_cloned_path: Path | None = None
     try:
         cloned_path = cloner(repo, clone_dir, settings=settings, runner=active_runner)
@@ -106,7 +108,19 @@ def execute_assessment_pipeline(
             except Exception:
                 profile.commit_sha = None
 
-        metadata, meta_status, meta_reason = metadata_fetcher(repo, settings)
+        if retain:
+            from oss_assess.remediation.workspace import Vault
+
+            try:
+                vault = Vault(settings)
+                snapshot = vault.capture(
+                    assessment_id, repo, profile.observations["history"].get("head"), cloned_path
+                )
+            except Exception:
+                profile.observations["snapshot"] = "UNAVAILABLE"
+            metadata, meta_status, meta_reason = {}, "SKIPPED", "Local remediation mode"
+        else:
+            metadata, meta_status, meta_reason = metadata_fetcher(repo, settings)
         profile.github_metadata = metadata
         profile.metadata_status = meta_status
         profile.metadata_reason = meta_reason
@@ -124,6 +138,16 @@ def execute_assessment_pipeline(
                 status=JobStatus.RUNNING,
                 stage=f"Fetch phase: running {adapter.name}",
             )
+            if retain:
+                results.append(
+                    ScannerRunResult(
+                        scanner_name=adapter.name,
+                        phase=adapter.phase,
+                        status=ScannerStatus.SKIPPED,
+                        reason="Network enrichment disabled for local remediation.",
+                    )
+                )
+                continue
             results.append(
                 _run_single_scanner(adapter, cloned_path, repo, profile, active_runner, settings)
             )
@@ -178,6 +202,16 @@ def execute_assessment_pipeline(
             )
         else:
             profile.observations["shadow_disabled"] = True
+        if snapshot:
+            try:
+                vault.confirm(
+                    snapshot,
+                    cloned_path,
+                    history(cloned_path, settings, active_runner, repo).get("head"),
+                )
+                profile.observations["snapshot"] = "READY"
+            except Exception:
+                profile.observations["snapshot"] = "UNAVAILABLE"
         summary = calculate_risk_summary(results)
         profile.observations["legacy_trace"] = summary.trace
         store.save_results(

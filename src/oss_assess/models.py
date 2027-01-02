@@ -53,6 +53,7 @@ class RiskLevel(StrEnum):
 
 
 class ParsedRepo(BaseModel):
+    snapshot_owner: str = Field("",exclude=True,repr=False)
     owner: str
     repo: str
     usage: Literal[
