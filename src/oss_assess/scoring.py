@@ -443,9 +443,7 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         }
         score_breakdown.append(row_data)
 
-    score_breakdown.sort(
-        key=lambda row: (-float(row["domain_risk_pct"]), str(row["label"]))
-    )
+    score_breakdown.sort(key=lambda row: (-float(row["domain_risk_pct"]), str(row["label"])))
 
     if domain_risks:
         total_risk_prob = 1.0 - math.prod(1.0 - r_d for r_d in domain_risks)
@@ -479,7 +477,11 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         base_verdict = "Low Risk"
     elif coverage_complete:
         risk_level = RiskLevel.NONE
-        base_verdict = "No Findings (Full Coverage)"
+        base_verdict = (
+            "Informational findings (Full Coverage)"
+            if total_findings
+            else "No Findings (Full Coverage)"
+        )
     else:
         risk_level = RiskLevel.INCOMPLETE
         base_verdict = "Incomplete — Manual Review Required"
@@ -512,6 +514,18 @@ def calculate_risk_summary(runs: Sequence[ScannerRunResult]) -> RiskSummary:
         note = f"All scanners completed with {total_findings} unique finding(s)."
 
     return RiskSummary(
+        trace={
+            "model_version": "legacy_v1",
+            "before_cap": raw_score,
+            "unrounded": 100.0 * total_risk_prob if domain_risks else 0.0,
+            "cap": 100 if has_critical_finding else 69 if has_serious_signal else 44,
+            "gate": "critical"
+            if has_critical_finding
+            else "serious"
+            if has_serious_signal
+            else "limited",
+            "after_cap": capped_score,
+        },
         risk_score=capped_score,
         risk_level=risk_level,
         verdict_label=verdict_label,

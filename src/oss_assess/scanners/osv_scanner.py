@@ -150,6 +150,8 @@ def parse_osv_json(raw_output: str, *, repo_dir: Path | None = None) -> list[Nor
     # Dedup & gabungkan entri dengan (vuln_id, pkg_name) yang sama
     merged: dict[tuple[str, str], dict[str, Any]] = {}
 
+    if not isinstance(payload.get("results"), list):
+        raise ValueError("Missing OSV results array.")
     for result in payload.get("results") or []:
         if not isinstance(result, dict):
             continue
@@ -404,7 +406,11 @@ class OsvScannerAdapter(ScannerAdapter):
                     started_at=started_at,
                 )
 
-            if cmd_result.returncode not in (0, 1):
+            if (
+                cmd_result.returncode not in (0, 1)
+                and not output_file.is_file()
+                and not cmd_result.stdout.strip()
+            ):
                 detail = sanitize_error_tail(
                     cmd_result.stderr,
                     cmd_result.stdout,
@@ -442,15 +448,6 @@ class OsvScannerAdapter(ScannerAdapter):
                 raw_json = cmd_result.stdout
 
             if not raw_json.strip():
-                if cmd_result.returncode == 0:
-                    return self.make_result(
-                        status=ScannerStatus.PASS,
-                        reason="No vulnerabilities found (--offline mode).",
-                        binary_path=binary_path,
-                        binary_version=version,
-                        duration_ms=cmd_result.duration_ms,
-                        started_at=started_at,
-                    )
                 return self.make_result(
                     status=ScannerStatus.ERROR,
                     reason=f"OSV-Scanner did not produce JSON output.{db_hint}",
@@ -462,6 +459,8 @@ class OsvScannerAdapter(ScannerAdapter):
 
             try:
                 findings = parse_osv_json(raw_json, repo_dir=safe_repo_dir)
+                if not findings and (cmd_result.returncode or json.loads(raw_json).get("errors")):
+                    raise ValueError("Inconsistent result or incomplete offline scan")
             except (json.JSONDecodeError, ValueError) as exc:
                 return self.make_result(
                     status=ScannerStatus.ERROR,
@@ -473,6 +472,33 @@ class OsvScannerAdapter(ScannerAdapter):
                     started_at=started_at,
                 )
 
+        payload = json.loads(raw_json)
+        if (
+            cmd_result.returncode not in (0, 1)
+            or payload.get("errors")
+            or any(
+                not isinstance(r, dict)
+                or not isinstance(r.get("packages"), list)
+                or any(
+                    not isinstance(p, dict)
+                    or not isinstance(p.get("package"), dict)
+                    or not p["package"].get("name")
+                    or any(
+                        not isinstance(v, dict) or not v.get("id")
+                        for v in p.get("vulnerabilities") or []
+                    )
+                    for p in r["packages"]
+                )
+                for r in payload["results"]
+            )
+        ):
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                findings=findings,
+                reason="OSV reported partial output",
+                details={"partial": True},
+                started_at=started_at,
+            )
         status = ScannerStatus.FINDINGS if findings else ScannerStatus.PASS
         return self.make_result(
             status=status,

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from oss_assess.bootstrap import BootstrapError, download_file
 from oss_assess.config import AppSettings
@@ -47,15 +50,77 @@ _CHECKSUM_NAMES = frozenset({"checksums.txt", "sha256sums", "sha256sums.txt", "s
 
 def _is_non_artifact_name(name: str) -> bool:
     lower = name.strip().lower()
-    if not lower or lower in _CHECKSUM_NAMES:
+    if (
+        not re.fullmatch(r"[a-z0-9_+][a-z0-9_.+ -]*", lower)
+        or lower in _CHECKSUM_NAMES
+        or lower.startswith(
+            (
+                "license",
+                "readme",
+                "notes",
+                "changelog",
+                "release-notes",
+                "sha256",
+                "sha512",
+                "checksums",
+                "sbom",
+            )
+        )
+        or lower.endswith(
+            (
+                ".txt",
+                ".md",
+                ".json",
+                ".yml",
+                ".yaml",
+                ".xml",
+                ".html",
+                ".asc",
+                ".sha512",
+                ".sigstore",
+                ".spdx",
+                ".csv",
+                ".pdf",
+                ".log",
+                ".rst",
+            )
+        )
+    ):
         return True
     if "checksum" in lower and lower.endswith(".txt"):
         return True
     return lower.endswith(_NON_ARTIFACT_SUFFIXES)
 
 
+def matches_distribution(name: str, repo: ParsedRepo) -> bool:
+    """Only accept explicit platform/arch claims evidenced by complete filename tokens."""
+    tokens = set(re.split(r"[^a-z0-9]+", name.lower().replace("x86_64", "amd64")))
+    for choice, variants in (
+        (
+            repo.target_platform,
+            {
+                "linux": {"linux"},
+                "windows": {"win", "win32", "win64", "windows"},
+                "macos": {"darwin", "macos", "osx"},
+            },
+        ),
+        (
+            repo.target_arch,
+            {
+                "amd64": {"amd64", "x64"},
+                "arm64": {"arm64", "aarch64"},
+                "386": {"386", "i386", "x86"},
+            },
+        ),
+    ):
+        if choice and {k for k, v in variants.items() if tokens & v} != {choice}:
+            return False
+    return not repo.target_format or name.lower().endswith("." + repo.target_format)
+
+
 def _select_release_assets(
     assets: list[dict[str, Any]],
+    target: str = "",
 ) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]], bool]:
     """Pick 1 primary verifiable asset <= 25 MB and matching .bundle / .sig+.pem companions.
 
@@ -68,6 +133,7 @@ def _select_release_assets(
         and isinstance(a.get("name"), str)
         and isinstance(a.get("browser_download_url"), str)
         and not _is_non_artifact_name(a["name"])
+        and (not target or target == a["name"])
     ]
     if not candidates:
         return None, {}, False
@@ -80,23 +146,14 @@ def _select_release_assets(
         and isinstance(a.get("browser_download_url"), str)
     }
 
-    within_limit = [
-        a for a in candidates if int(a.get("size") or 0) <= MAX_PROVENANCE_ASSET_BYTES
-    ]
-    if not within_limit:
+    if len(candidates) != 1:
+        return None, {}, False
+    chosen = candidates[0]
+    size = chosen.get("size")
+    if not isinstance(size, int) or size <= 0:
+        return None, {}, False
+    if size > MAX_PROVENANCE_ASSET_BYTES:
         return None, {}, True
-
-    # Prefer an artifact that has a companion .bundle or .sig+.pem, otherwise smallest artifact
-    def _rank(asset: dict[str, Any]) -> tuple[int, int, str]:
-        name = str(asset["name"])
-        has_bundle = f"{name}.bundle" in by_name
-        has_sig_pair = f"{name}.sig" in by_name and (
-            f"{name}.pem" in by_name or f"{name}.crt" in by_name
-        )
-        priority = 0 if (has_bundle or has_sig_pair) else 1
-        return (priority, int(asset.get("size") or 0), name)
-
-    chosen = min(within_limit, key=_rank)
     chosen_name = str(chosen["name"])
     companions: dict[str, dict[str, Any]] = {}
     if f"{chosen_name}.bundle" in by_name:
@@ -113,8 +170,10 @@ def _select_release_assets(
 def _default_fetch_latest_release(
     repo: ParsedRepo, settings: AppSettings
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Fetch latest GitHub release metadata (returns (payload, error_msg))."""
-    api_url = f"https://api.github.com/repos/{repo.owner}/{repo.repo}/releases/latest"
+    """Fetch the requested tag, falling back to latest only when no ref was supplied."""
+    api_url = f"https://api.github.com/repos/{repo.owner}/{repo.repo}/releases/" + (
+        "tags/" + quote(repo.ref, safe="") if repo.ref else "latest"
+    )
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "oss-security-assessment/0.2.0",
@@ -147,18 +206,15 @@ def parse_attestation_result(
     if returncode != 0:
         return False, {}
     stripped = (raw_output or "").strip()
-    if not stripped:
-        return True, {"attestation_count": 1}
     try:
         payload = json.loads(stripped)
     except json.JSONDecodeError:
-        return True, {"attestation_count": 1}
-
-    if isinstance(payload, list):
-        return len(payload) > 0, {"attestation_count": len(payload)}
-    if isinstance(payload, dict):
-        return bool(payload), {"attestation_count": 1}
-    return False, {}
+        return False, {}
+    rows = payload if isinstance(payload, list) else [payload]
+    valid = bool(rows) and all(
+        isinstance(row, dict) and isinstance(row.get("verificationResult"), dict) for row in rows
+    )
+    return valid, {"attestation_count": len(rows) if valid else 0}
 
 
 class ProvenanceAdapter(ScannerAdapter):
@@ -270,24 +326,54 @@ class ProvenanceAdapter(ScannerAdapter):
         if not release_payload:
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
-                reason="No public GitHub releases with verifiable artifacts found.",
+                reason="No release for this ref.",
+                details={"verification": "TARGET_ARTIFACT_NOT_FOUND"},
                 binary_path=primary_bin,
                 binary_version=version,
                 started_at=started_at,
             )
 
+        if repo.ref and repo.ref != release_payload.get("tag_name"):
+            return self.make_result(
+                status=ScannerStatus.SKIPPED,
+                reason="Requested tag mismatch",
+                details={"verification": "TAG_MISMATCH"},
+                started_at=started_at,
+            )
         raw_assets = release_payload.get("assets")
         assets = raw_assets if isinstance(raw_assets, list) else []
-        primary_asset, companions, had_oversized_only = _select_release_assets(assets)
+        if repo.artifact and not matches_distribution(repo.artifact, repo):
+            return self.make_result(
+                status=ScannerStatus.SKIPPED,
+                reason="Filename does not match requested distribution",
+                details={"verification": "DISTRIBUTION_MISMATCH"},
+                started_at=started_at,
+            )
+        if not repo.artifact and (repo.target_platform or repo.target_arch or repo.target_format):
+            assets = [
+                a
+                for a in assets
+                if isinstance(a, dict)
+                and isinstance(a.get("name"), str)
+                and (_is_non_artifact_name(a["name"]) or matches_distribution(a["name"], repo))
+            ]
+        primary_asset, companions, had_oversized_only = _select_release_assets(
+            assets, repo.artifact
+        )
         if primary_asset is None:
             reason = (
                 "All release artifacts exceed the 25 MB provenance verification size limit."
                 if had_oversized_only
-                else "No public GitHub releases with verifiable artifacts found."
+                else "Target missing or ambiguous. Choose an exact release asset."
             )
             return self.make_result(
                 status=ScannerStatus.SKIPPED,
                 reason=reason,
+                details={
+                    "verification": "NOT_CHECKED_SIZE_LIMIT"
+                    if had_oversized_only
+                    else "TARGET_MISSING_OR_AMBIGUOUS"
+                },
                 binary_path=primary_bin,
                 binary_version=version,
                 started_at=started_at,
@@ -301,6 +387,11 @@ class ProvenanceAdapter(ScannerAdapter):
         details: dict[str, Any] = {
             "release_tag": release_tag,
             "artifact_name": asset_name,
+            "requested_platform": repo.target_platform,
+            "requested_arch": repo.target_arch,
+            "requested_format": repo.target_format,
+            "attestation": "TOOL_UNAVAILABLE",
+            "signature": "TOOL_UNAVAILABLE" if companions else "MISSING",
         }
         total_duration_ms = 0
 
@@ -325,12 +416,22 @@ class ProvenanceAdapter(ScannerAdapter):
                     started_at=started_at,
                 )
 
+            details.update(
+                sha256=hashlib.sha256(artifact_path.read_bytes()).hexdigest(),
+                source_repository=repo.display_url,
+                source_binding="UNKNOWN",
+                explicit_target=bool(repo.ref and repo.artifact),
+            )
             if gh_bin:
                 gh_env = sanitize_env(
                     cache_dir=settings.cache_dir,
                     include_github_token=True,
                     github_token=settings.github_token,
                 )
+                head = profile.observations.get("history", {}).get("head", "")
+                binding = []
+                if repo.ref and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head):
+                    binding = ["--source-ref", "refs/tags/" + repo.ref, "--source-digest", head]
                 gh_cmd = runner.run(
                     [
                         gh_bin,
@@ -338,6 +439,7 @@ class ProvenanceAdapter(ScannerAdapter):
                         "verify",
                         "--repo",
                         f"{repo.owner}/{repo.repo}",
+                        *binding,
                         "--format",
                         "json",
                         "--",
@@ -361,9 +463,36 @@ class ProvenanceAdapter(ScannerAdapter):
                 gh_ok, gh_details = parse_attestation_result(
                     gh_cmd.stdout, returncode=gh_cmd.returncode
                 )
+                if gh_cmd.truncated:
+                    return self.make_result(
+                        status=ScannerStatus.ERROR,
+                        reason="Attestation output truncated",
+                        started_at=started_at,
+                        truncated_output=True,
+                    )
                 if gh_ok:
+                    details["attestation"] = "VERIFIED"
+                    if binding:
+                        details.update(source_binding="MATCH", source_commit=head)
                     verified_by.append("gh-attestation")
                     details.update(gh_details)
+                else:
+                    message = gh_cmd.stderr.lower()
+                    details["attestation"] = (
+                        "MISSING"
+                        if "no attestations" in message
+                        else "TOOL_ERROR"
+                        if gh_cmd.returncode in {None, 0, 2, 4}
+                        or any(
+                            k in message
+                            for k in ("authentication", "network", "http 403", "unknown flag")
+                        )
+                        else "VERIFICATION_FAILED"
+                    )
+                    if binding and any(
+                        k in message for k in ("source digest mismatch", "source ref mismatch")
+                    ):
+                        details["source_binding"] = "MISMATCH"
 
             if cosign_bin and companions:
                 downloaded_comp: dict[str, Path] = {}
@@ -379,6 +508,7 @@ class ProvenanceAdapter(ScannerAdapter):
                         downloaded_comp[key] = comp_path
                 except (BootstrapError, OSError):
                     downloaded_comp = {}
+                    details["signature"] = "DOWNLOAD_ERROR"
 
                 if "bundle" in downloaded_comp:
                     cosign_args = [
@@ -420,10 +550,36 @@ class ProvenanceAdapter(ScannerAdapter):
                             duration_ms=total_duration_ms,
                             started_at=started_at,
                         )
-                    if cosign_cmd.returncode == 0:
+                    details["signature"] = (
+                        "VERIFIED"
+                        if cosign_cmd.returncode == 0 and not cosign_cmd.truncated
+                        else "VERIFICATION_FAILED"
+                    )
+                    if details["signature"] == "VERIFIED":
                         verified_by.append("cosign")
 
+        details["verification"] = (
+            "VERIFIED"
+            if verified_by
+            else (
+                "TOOL_ERROR"
+                if details["attestation"] == "TOOL_ERROR"
+                or details["signature"] == "DOWNLOAD_ERROR"
+                else "VERIFICATION_FAILED"
+                if "VERIFICATION_FAILED" in (details["signature"], details["attestation"])
+                else "UNVERIFIED"
+            )
+        )
         details["verified_by"] = verified_by
+        if details["verification"] == "TOOL_ERROR":
+            return self.make_result(
+                status=ScannerStatus.ERROR,
+                details=details,
+                reason="Release verification tool or download failed",
+                started_at=started_at,
+                binary_version=version,
+                duration_ms=total_duration_ms,
+            )
         if verified_by:
             return self.make_result(
                 status=ScannerStatus.PASS,
@@ -448,7 +604,7 @@ class ProvenanceAdapter(ScannerAdapter):
             title=f"Release artifact '{asset_name}' lacks verified attestation or Cosign signature",
             description=(
                 "No valid GitHub Artifact Attestation or Cosign signature was verified for the "
-                "latest release artifact. Missing provenance is a supply-chain hygiene warning "
+                "selected release artifact. Missing provenance is a supply-chain hygiene warning "
                 "and is NOT proof of malware."
             ),
             file_path=asset_name,

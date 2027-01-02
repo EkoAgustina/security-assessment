@@ -37,8 +37,7 @@ def _has_yaml_rules(rules_dir: Path) -> bool:
     if not rules_dir.is_dir():
         return False
     return any(
-        path.is_file() and path.suffix.lower() in {".yaml", ".yml"}
-        for path in rules_dir.rglob("*")
+        path.is_file() and path.suffix.lower() in {".yaml", ".yml"} for path in rules_dir.rglob("*")
     )
 
 
@@ -83,14 +82,14 @@ def parse_opengrep_json(
     """Parse output JSON Opengrep ke skema temuan tunggal tanpa membocorkan path host."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty scanner output")
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
         raise ValueError("Opengrep JSON output must be an object.")
 
+    if "results" not in payload or payload["results"] is None:
+        raise ValueError("Missing required results")
     results = payload.get("results")
-    if results is None:
-        return []
     if not isinstance(results, list):
         raise ValueError("Opengrep JSON 'results' field must be an array.")
 
@@ -340,6 +339,30 @@ class OpengrepAdapter(ScannerAdapter):
 
             try:
                 findings = parse_opengrep_json(raw_json, repo_dir=safe_repo_dir)
+                data = json.loads(raw_json)
+                paths = data.get("paths") or {}
+                scanned = paths.get("scanned") if isinstance(paths, dict) else None
+                skipped = paths.get("skipped") if isinstance(paths, dict) else None
+                partial = bool(
+                    cmd_result.returncode != 0
+                    or data.get("errors")
+                    or skipped
+                    or (
+                        "paths" in data
+                        and (
+                            not isinstance(scanned, list)
+                            or not scanned
+                            or not all(isinstance(x, str) and x for x in scanned)
+                        )
+                    )
+                    or not isinstance(data.get("errors", []), list)
+                    or any(
+                        not isinstance(row, dict) or not row.get("check_id")
+                        for row in data["results"]
+                    )
+                )
+                if partial and not findings:
+                    raise ValueError("Partial or invalid Opengrep scan, see scanner diagnostics.")
             except (json.JSONDecodeError, ValueError) as exc:
                 if cmd_result.returncode != 0:
                     detail = sanitize_error_tail(
@@ -376,6 +399,12 @@ class OpengrepAdapter(ScannerAdapter):
             binary_path=binary_path,
             binary_version=version,
             findings=findings,
+            details={
+                "file_count_scanned": len(scanned) if isinstance(scanned, list) else None,
+                "file_count_skipped": len(skipped) if isinstance(skipped, list) else None,
+                "partial": partial,
+                "max_target_bytes": 1000000,
+            },
             duration_ms=cmd_result.duration_ms,
             truncated_output=cmd_result.truncated,
             started_at=started_at,

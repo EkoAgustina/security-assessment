@@ -56,20 +56,16 @@ def _compact(text: str, repo_dir: Path | None, limit: int = 320) -> str:
     return cleaned
 
 
-def parse_trivy_json(
-    raw_output: str, *, repo_dir: Path | None = None
-) -> list[NormalizedFinding]:
+def parse_trivy_json(raw_output: str, *, repo_dir: Path | None = None) -> list[NormalizedFinding]:
     """Parse Trivy `fs --scanners misconfig` JSON output into normalized findings."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Missing Trivy output")
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
         raise ValueError("Trivy JSON output must be an object.")
 
     results = payload.get("Results")
-    if not results:
-        return []
     if not isinstance(results, list):
         raise ValueError("Trivy JSON 'Results' field must be an array.")
 

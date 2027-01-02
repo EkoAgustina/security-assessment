@@ -162,7 +162,7 @@ def parse_zizmor_json(
     """Parse output JSON zizmor ke skema temuan tunggal."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty scanner output")
     payload = json.loads(stripped)
     if not isinstance(payload, list):
         raise ValueError("zizmor JSON output must be an array.")

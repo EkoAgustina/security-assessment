@@ -66,6 +66,8 @@ class AppSettings:
 
     @property
     def db_path(self) -> Path:
+        if os.environ.get("OSS_ASSESS_PREVIEW") == "1":
+            return self.data_dir / "assessments-preview.db"
         return self.data_dir / "assessments.db"
 
     @property

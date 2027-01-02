@@ -54,13 +54,13 @@ def parse_malcontent_json(
     """Parse output JSON Malcontent (`{}` saat bersih atau `{"Files": {...}}`)."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty scanner output")
     payload = json.loads(stripped)
     if not isinstance(payload, dict):
         raise ValueError("Malcontent JSON output must be an object.")
 
     files_map = payload.get("Files")
-    if not files_map:
+    if not payload:
         return []
     if not isinstance(files_map, dict):
         raise ValueError("Malcontent JSON 'Files' field must be an object.")
@@ -145,6 +145,16 @@ def parse_malcontent_json(
                 metadata["file_sha256"] = file_sha256[:128]
             if match_strings:
                 metadata["feature"] = ", ".join(match_strings)
+                if (
+                    isinstance(raw_matches, list)
+                    and 1 <= len(raw_matches) <= 5
+                    and match_strings == raw_matches
+                    and all(
+                        4 <= len(x) <= 80 and "..." not in x and "redact" not in x.lower()
+                        for x in match_strings
+                    )
+                ):
+                    metadata["literal_lengths"] = [len(x) for x in match_strings]
             if chosen_ref:
                 metadata["reference_url"] = chosen_ref
             if rule_url and rule_url != chosen_ref:

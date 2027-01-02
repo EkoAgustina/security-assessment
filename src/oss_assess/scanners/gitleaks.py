@@ -50,9 +50,7 @@ def _is_possible_placeholder_path(file_path: str) -> bool:
     return any(segment in PLACEHOLDER_DIR_SEGMENTS for segment in dir_parts)
 
 
-def _is_low_signal_keymap(
-    file_path: str, rule_id: str, entropy: float | None
-) -> bool:
+def _is_low_signal_keymap(file_path: str, rule_id: str, entropy: float | None) -> bool:
     if rule_id != "generic-api-key":
         return False
     if entropy is None or entropy >= 3.8:
@@ -74,7 +72,7 @@ def parse_gitleaks_json(
     """Parse output JSON Gitleaks ke skema temuan tunggal (bukti tetap disamarkan)."""
     stripped = raw_output.strip()
     if not stripped:
-        return []
+        raise ValueError("Empty scanner output")
     payload = json.loads(stripped)
     if not isinstance(payload, list):
         raise ValueError("Gitleaks JSON output must be an array.")
@@ -198,7 +196,7 @@ class GitleaksAdapter(ScannerAdapter):
         if failure is not None:
             return failure
 
-        if cmd_result.returncode not in (0, 1):
+        if cmd_result.returncode not in (0, 1) and not cmd_result.stdout.strip():
             detail = sanitize_error_tail(
                 cmd_result.stderr,
                 cmd_result.stdout,
@@ -217,6 +215,19 @@ class GitleaksAdapter(ScannerAdapter):
 
         try:
             findings = parse_gitleaks_json(cmd_result.stdout, repo_dir=safe_repo_dir)
+            if cmd_result.returncode not in (0, 1) or any(
+                not isinstance(row, dict) or not (row.get("RuleID") or row.get("ruleID"))
+                for row in json.loads(cmd_result.stdout)
+            ):
+                return self.make_result(
+                    status=ScannerStatus.ERROR,
+                    findings=findings,
+                    reason="Malformed Gitleaks entries",
+                    details={"partial": True},
+                    started_at=started_at,
+                )
+            if cmd_result.returncode == 1 and not findings:
+                raise ValueError("Findings exit code without findings")
         except (json.JSONDecodeError, ValueError) as exc:
             return self.make_result(
                 status=ScannerStatus.ERROR,
